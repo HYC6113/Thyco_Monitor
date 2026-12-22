@@ -22,6 +22,16 @@ struct TypeRacingVisibleChar: Identifiable, Equatable {
     var id: Int { index }
 }
 
+/// 打字带光栅化所需的稳定字形描述：`baseX` 不含滚动偏移，因此只有可见范围或状态变化时才需要重建。
+struct TypeRacingGlyphItem: Identifiable, Equatable {
+    let index: Int
+    let character: Character
+    let baseX: CGFloat
+    let state: TypeRacingCharState
+
+    var id: Int { index }
+}
+
 @MainActor
 @Observable
 final class TypeRacingGameEngine {
@@ -50,6 +60,11 @@ final class TypeRacingGameEngine {
     /// 玩家车在跑道上的位置（0...1 为一圈）
     var runnerTrackPhase: CGFloat {
         (roadTravel / travelPerLap).truncatingRemainder(dividingBy: 1)
+    }
+
+    /// 所有字形基准位置共享的小数部分；视图像素对齐时用它换算整数滚动偏移。
+    var streamBaseFraction: CGFloat {
+        streamStartX - streamStartX.rounded(.down)
     }
 
     /// 追车在跑道上的位置（落后玩家若干比例）
@@ -158,19 +173,32 @@ final class TypeRacingGameEngine {
 
     /// 每帧调用：x 随下标单调递增，从左缘外第一个字符算起，越过右缘即停。
     func visibleCharacters() -> [TypeRacingVisibleChar] {
+        visibleGlyphItems().map { item in
+            TypeRacingVisibleChar(
+                index: item.index,
+                character: item.character,
+                x: item.baseX - streamOffset,
+                state: item.state
+            )
+        }
+    }
+
+    /// 与 `visibleCharacters()` 同一可见范围，但保留不随每帧滚动的基准位置。
+    func visibleGlyphItems() -> [TypeRacingGlyphItem] {
         let firstIndex = max(0, Int(((streamOffset - streamStartX) / Self.charWidth).rounded(.down)))
         guard firstIndex < streamText.count else { return [] }
 
-        var chars: [TypeRacingVisibleChar] = []
+        var chars: [TypeRacingGlyphItem] = []
         chars.reserveCapacity(80)
 
         for i in firstIndex..<streamText.count {
-            let x = streamStartX + CGFloat(i) * Self.charWidth - streamOffset
+            let baseX = streamStartX + CGFloat(i) * Self.charWidth
+            let x = baseX - streamOffset
             if x >= laneWidth + Self.charWidth * 2 { break }
             guard x > -Self.charWidth else { continue }
 
             let state: TypeRacingCharState = i < streamIndex ? .typed : (i == streamIndex ? .current : .pending)
-            chars.append(TypeRacingVisibleChar(index: i, character: streamText[i], x: x, state: state))
+            chars.append(TypeRacingGlyphItem(index: i, character: streamText[i], baseX: baseX, state: state))
         }
         return chars
     }

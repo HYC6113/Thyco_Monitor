@@ -2,6 +2,42 @@ import AudioToolbox
 import CoreAudio
 import Foundation
 
+private enum ListenerEvent: Hashable {
+    case outputDevice
+    case inputDevice
+    case devices
+    case volume
+    case mute
+}
+
+private struct PropertyListener {
+    let objectID: AudioObjectID
+    let address: AudioObjectPropertyAddress
+    let token: AudioListenerToken
+}
+
+/// 保留注册令牌并把它作为稳定的 `clientData` 交给 CoreAudio；注销时必须传入同一令牌地址。
+private nonisolated final class AudioListenerToken: @unchecked Sendable {
+    let onEvent: @MainActor @Sendable () -> Void
+
+    init(onEvent: @escaping @MainActor @Sendable () -> Void) {
+        self.onEvent = onEvent
+    }
+}
+
+private nonisolated enum AudioListenerBridge {
+    static let callback: AudioObjectPropertyListenerProc = { _, _, _, clientData in
+        guard let clientData else { return noErr }
+        let token = Unmanaged<AudioListenerToken>.fromOpaque(clientData).takeUnretainedValue()
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                token.onEvent()
+            }
+        }
+        return noErr
+    }
+}
+
 /// 音频控制（移植自 Thyco_精简版 AudioManager 的 System Sound 能力）
 @MainActor
 final class AudioManager {
@@ -15,12 +51,11 @@ final class AudioManager {
     private(set) var selectedInputDeviceID: AudioDeviceID?
 
     private var isRunning = false
-    private var volumeListenerBlock: AudioObjectPropertyListenerBlock?
-    private var muteListenerBlock: AudioObjectPropertyListenerBlock?
     private var volumeListenerDeviceID: AudioDeviceID?
-    private var defaultOutputListenerBlock: AudioObjectPropertyListenerBlock?
-    private var defaultInputListenerBlock: AudioObjectPropertyListenerBlock?
-    private var devicesListListenerBlock: AudioObjectPropertyListenerBlock?
+    private var volumeRegistrations: [PropertyListener] = []
+    private var systemRegistrations: [PropertyListener] = []
+    private var pendingEvents: Set<ListenerEvent> = []
+    private var isRefreshScheduled = false
 
     func start() {
         guard !isRunning else { return }
@@ -31,14 +66,22 @@ final class AudioManager {
         readCurrentInputDevice()
         readCurrentVolume()
         readCurrentBalance()
-        setupListeners()
+        installSystemListeners()
         notifyStateChanged()
     }
 
     func stop() {
         guard isRunning else { return }
         isRunning = false
-        removeListeners()
+        removeAllListeners()
+        pendingEvents.removeAll()
+        isRefreshScheduled = false
+    }
+
+    deinit {
+        MainActor.assumeIsolated {
+            removeAllListeners()
+        }
     }
 
     func selectOutputDevice(id: AudioDeviceID) {
@@ -146,92 +189,64 @@ final class AudioManager {
 
     // MARK: - Listeners
 
-    private func setupListeners() {
-        removeListeners()
-
-        if let deviceID = effectiveOutputDeviceID() {
-            registerVolumeListener(for: deviceID)
-        }
-
-        var defaultOutputAddress = AudioObjectPropertyAddress(
+    private func installSystemListeners() {
+        let defaultOutputAddress = AudioObjectPropertyAddress(
             mSelector: kAudioHardwarePropertyDefaultOutputDevice,
             mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain
         )
-        defaultOutputListenerBlock = makeListener { manager in
-            manager.readCurrentOutputDevice()
-            manager.readCurrentVolume()
-            manager.readCurrentBalance()
-        }
-        if let block = defaultOutputListenerBlock {
-            AudioObjectAddPropertyListenerBlock(
-                AudioObjectID(kAudioObjectSystemObject),
-                &defaultOutputAddress,
-                DispatchQueue.main,
-                block
-            )
+        if let registration = addListener(
+            objectID: AudioObjectID(kAudioObjectSystemObject),
+            address: defaultOutputAddress,
+            event: .outputDevice
+        ) {
+            systemRegistrations.append(registration)
         }
 
-        var defaultInputAddress = AudioObjectPropertyAddress(
+        let defaultInputAddress = AudioObjectPropertyAddress(
             mSelector: kAudioHardwarePropertyDefaultInputDevice,
             mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain
         )
-        defaultInputListenerBlock = makeListener { manager in
-            manager.readCurrentInputDevice()
-        }
-        if let block = defaultInputListenerBlock {
-            AudioObjectAddPropertyListenerBlock(
-                AudioObjectID(kAudioObjectSystemObject),
-                &defaultInputAddress,
-                DispatchQueue.main,
-                block
-            )
+        if let registration = addListener(
+            objectID: AudioObjectID(kAudioObjectSystemObject),
+            address: defaultInputAddress,
+            event: .inputDevice
+        ) {
+            systemRegistrations.append(registration)
         }
 
-        var devicesListAddress = AudioObjectPropertyAddress(
+        let devicesListAddress = AudioObjectPropertyAddress(
             mSelector: kAudioHardwarePropertyDevices,
             mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain
         )
-        devicesListListenerBlock = makeListener { manager in
-            manager.refreshOutputDevices()
-            manager.refreshInputDevices()
-            manager.readCurrentOutputDevice()
-            manager.readCurrentInputDevice()
-        }
-        if let block = devicesListListenerBlock {
-            AudioObjectAddPropertyListenerBlock(
-                AudioObjectID(kAudioObjectSystemObject),
-                &devicesListAddress,
-                DispatchQueue.main,
-                block
-            )
+        if let registration = addListener(
+            objectID: AudioObjectID(kAudioObjectSystemObject),
+            address: devicesListAddress,
+            event: .devices
+        ) {
+            systemRegistrations.append(registration)
         }
     }
 
     private func registerVolumeListener(for deviceID: AudioDeviceID) {
-        if volumeListenerDeviceID == deviceID {
+        if volumeListenerDeviceID == deviceID, !volumeRegistrations.isEmpty {
             return
         }
 
-        removeVolumeListener()
+        removeVolumeListeners()
 
-        var volumeAddress = AudioObjectPropertyAddress(
+        let volumeAddress = AudioObjectPropertyAddress(
             mSelector: kAudioDevicePropertyVolumeScalar,
             mScope: kAudioDevicePropertyScopeOutput,
             // 同时接收主音量和分声道音量变化，兼容仅有声道音量的设备。
             mElement: kAudioObjectPropertyElementWildcard
         )
 
-        let volumeBlock = makeListener { manager in
-            manager.readCurrentVolume()
-            manager.readCurrentBalance()
-        }
-
         var installedAnyListener = false
-        if AudioObjectAddPropertyListenerBlock(deviceID, &volumeAddress, DispatchQueue.main, volumeBlock) == noErr {
-            volumeListenerBlock = volumeBlock
+        if let registration = addListener(objectID: deviceID, address: volumeAddress, event: .volume) {
+            volumeRegistrations.append(registration)
             installedAnyListener = true
         }
 
@@ -242,12 +257,8 @@ final class AudioManager {
         )
 
         if AudioObjectHasProperty(deviceID, &muteAddress) {
-            let muteBlock = makeListener { manager in
-                manager.readCurrentVolume()
-            }
-
-            if AudioObjectAddPropertyListenerBlock(deviceID, &muteAddress, DispatchQueue.main, muteBlock) == noErr {
-                muteListenerBlock = muteBlock
+            if let registration = addListener(objectID: deviceID, address: muteAddress, event: .mute) {
+                volumeRegistrations.append(registration)
                 installedAnyListener = true
             }
         }
@@ -256,93 +267,93 @@ final class AudioManager {
         volumeListenerDeviceID = installedAnyListener ? deviceID : nil
     }
 
-    /// 所有监听均注册到 DispatchQueue.main。直接处理回调，避免额外 Task 跨过 stop()；
-    /// 已经排队的 CoreAudio 通知在停止后也不应重新安装设备监听。
-    private func makeListener(
-        _ update: @escaping @MainActor (AudioManager) -> Void
-    ) -> AudioObjectPropertyListenerBlock {
-        { [weak self] _, _ in
+    /// CoreAudio 按 block 指针移除监听，Swift 闭包每次桥接都可能得到不同指针，导致监听器删不掉。
+    /// 这里改用稳定的 C 函数指针 + 注册令牌，移除时传入完全相同的函数与上下文。
+    private func addListener(
+        objectID: AudioObjectID,
+        address: AudioObjectPropertyAddress,
+        event: ListenerEvent
+    ) -> PropertyListener? {
+        let token = AudioListenerToken { [weak self] in
+            self?.enqueue(event)
+        }
+        var mutableAddress = address
+        let status = AudioObjectAddPropertyListener(
+            objectID,
+            &mutableAddress,
+            AudioListenerBridge.callback,
+            Unmanaged.passUnretained(token).toOpaque()
+        )
+        guard status == noErr else { return nil }
+        return PropertyListener(objectID: objectID, address: address, token: token)
+    }
+
+    private func removeListeners(_ registrations: [PropertyListener]) {
+        for registration in registrations {
+            var address = registration.address
+            AudioObjectRemovePropertyListener(
+                registration.objectID,
+                &address,
+                AudioListenerBridge.callback,
+                Unmanaged.passUnretained(registration.token).toOpaque()
+            )
+        }
+    }
+
+    private func removeVolumeListeners() {
+        removeListeners(volumeRegistrations)
+        volumeRegistrations.removeAll()
+        volumeListenerDeviceID = nil
+    }
+
+    private func removeAllListeners() {
+        removeVolumeListeners()
+        removeListeners(systemRegistrations)
+        systemRegistrations.removeAll()
+    }
+
+    /// 一次滑块写入可能触发主音量、声道、静音多个通知；合并到同一轮主线程刷新。
+    private func enqueue(_ event: ListenerEvent) {
+        guard isRunning else { return }
+        pendingEvents.insert(event)
+        guard !isRefreshScheduled else { return }
+        isRefreshScheduled = true
+        DispatchQueue.main.async { [weak self] in
             MainActor.assumeIsolated {
-                guard let self, self.isRunning else { return }
-                update(self)
-                self.notifyStateChanged()
+                self?.flushListenerEvents()
             }
         }
     }
 
-    private func removeVolumeListener() {
-        guard let deviceID = volumeListenerDeviceID else { return }
-
-        if let block = volumeListenerBlock {
-            var volumeAddress = AudioObjectPropertyAddress(
-                mSelector: kAudioDevicePropertyVolumeScalar,
-                mScope: kAudioDevicePropertyScopeOutput,
-                mElement: kAudioObjectPropertyElementWildcard
-            )
-            AudioObjectRemovePropertyListenerBlock(deviceID, &volumeAddress, DispatchQueue.main, block)
-            volumeListenerBlock = nil
+    private func flushListenerEvents() {
+        isRefreshScheduled = false
+        guard isRunning else {
+            pendingEvents.removeAll()
+            return
         }
+        let events = pendingEvents
+        pendingEvents.removeAll()
 
-        if let block = muteListenerBlock {
-            var muteAddress = AudioObjectPropertyAddress(
-                mSelector: kAudioDevicePropertyMute,
-                mScope: kAudioDevicePropertyScopeOutput,
-                mElement: kAudioObjectPropertyElementMain
-            )
-            AudioObjectRemovePropertyListenerBlock(deviceID, &muteAddress, DispatchQueue.main, block)
-            muteListenerBlock = nil
+        if events.contains(.devices) {
+            refreshOutputDevices()
+            refreshInputDevices()
         }
-
-        volumeListenerDeviceID = nil
-    }
-
-    private func removeListeners() {
-        removeVolumeListener()
-
-        if let block = defaultOutputListenerBlock {
-            var address = AudioObjectPropertyAddress(
-                mSelector: kAudioHardwarePropertyDefaultOutputDevice,
-                mScope: kAudioObjectPropertyScopeGlobal,
-                mElement: kAudioObjectPropertyElementMain
-            )
-            AudioObjectRemovePropertyListenerBlock(
-                AudioObjectID(kAudioObjectSystemObject),
-                &address,
-                DispatchQueue.main,
-                block
-            )
-            defaultOutputListenerBlock = nil
+        if events.contains(.devices) || events.contains(.outputDevice) {
+            readCurrentOutputDevice()
+            readCurrentVolume()
+            readCurrentBalance()
         }
-
-        if let block = defaultInputListenerBlock {
-            var address = AudioObjectPropertyAddress(
-                mSelector: kAudioHardwarePropertyDefaultInputDevice,
-                mScope: kAudioObjectPropertyScopeGlobal,
-                mElement: kAudioObjectPropertyElementMain
-            )
-            AudioObjectRemovePropertyListenerBlock(
-                AudioObjectID(kAudioObjectSystemObject),
-                &address,
-                DispatchQueue.main,
-                block
-            )
-            defaultInputListenerBlock = nil
+        if events.contains(.devices) || events.contains(.inputDevice) {
+            readCurrentInputDevice()
         }
-
-        if let block = devicesListListenerBlock {
-            var address = AudioObjectPropertyAddress(
-                mSelector: kAudioHardwarePropertyDevices,
-                mScope: kAudioObjectPropertyScopeGlobal,
-                mElement: kAudioObjectPropertyElementMain
-            )
-            AudioObjectRemovePropertyListenerBlock(
-                AudioObjectID(kAudioObjectSystemObject),
-                &address,
-                DispatchQueue.main,
-                block
-            )
-            devicesListListenerBlock = nil
+        if events.contains(.volume) {
+            readCurrentVolume()
+            readCurrentBalance()
         }
+        if events.contains(.mute) {
+            readCurrentVolume()
+        }
+        notifyStateChanged()
     }
 
     // MARK: - Read State
@@ -396,20 +407,31 @@ final class AudioManager {
             return
         }
 
+        if let scalar = outputVolume(deviceID: deviceID) {
+            volume = scalar
+        }
+    }
+
+    /// 读取未静音时的音量标量，供外部静音后恢复原音量；不会修改当前状态。
+    func unmutedOutputVolume() -> Double? {
+        guard let deviceID = effectiveOutputDeviceID() else { return nil }
+        return outputVolume(deviceID: deviceID)
+    }
+
+    private func outputVolume(deviceID: AudioDeviceID) -> Double? {
         if let leftVolume = getChannelVolume(deviceID: deviceID, channel: 1),
            let rightVolume = getChannelVolume(deviceID: deviceID, channel: 2) {
-            volume = Double((leftVolume + rightVolume) / 2.0) * 100.0
-            return
+            return Double((leftVolume + rightVolume) / 2.0) * 100.0
         }
 
         if let leftVolume = getChannelVolume(deviceID: deviceID, channel: 1) {
-            volume = Double(leftVolume) * 100.0
-            return
+            return Double(leftVolume) * 100.0
         }
 
         if let masterVolume = getMasterVolume(deviceID: deviceID) {
-            volume = Double(masterVolume) * 100.0
+            return Double(masterVolume) * 100.0
         }
+        return nil
     }
 
     private func readCurrentBalance() {

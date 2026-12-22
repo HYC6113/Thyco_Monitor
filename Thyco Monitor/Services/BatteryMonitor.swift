@@ -154,6 +154,8 @@ final class BatteryPowerSourceObserver {
     }
 
     deinit {
-        stop()
+        MainActor.assumeIsolated {
+            stop()
+        }
     }
 }

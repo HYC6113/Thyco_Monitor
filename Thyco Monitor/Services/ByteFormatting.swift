@@ -1,32 +1,50 @@
 import Foundation
 
-enum ByteFormatting {
+nonisolated enum ByteFormatting {
+    private static let byteUnits: [(threshold: Double, name: String)] = [
+        (1_099_511_627_776, "TB"),
+        (1_073_741_824, "GB"),
+        (1_048_576, "MB"),
+        (1_024, "KB")
+    ]
+    private static let rateUnits: [(threshold: Double, name: String)] = [
+        (1_000_000_000, "GB/s"),
+        (1_000_000, "MB/s"),
+        (1_000, "KB/s")
+    ]
+
     nonisolated static func formatBytes(_ bytes: UInt64, decimals: Int = 1) -> String {
         let value = Double(bytes)
-        switch value {
-        case 1_099_511_627_776...:
-            return String(format: "%.\(decimals)f TB", value / 1_099_511_627_776)
-        case 1_073_741_824...:
-            return String(format: "%.\(decimals)f GB", value / 1_073_741_824)
-        case 1_048_576...:
-            return String(format: "%.\(decimals)f MB", value / 1_048_576)
-        case 1_024...:
-            return String(format: "%.\(decimals)f KB", value / 1_024)
-        default:
-            return "\(bytes) B"
+        guard value >= 1_024 else { return "\(bytes) B" }
+
+        var unitIndex = byteUnits.firstIndex { value >= $0.threshold } ?? byteUnits.count - 1
+        var scaled = value / byteUnits[unitIndex].threshold
+        // 四舍五入后到下一档时提升单位，避免 1024.0 MB / 1024.0 GB 这类越界读数。
+        let factor = pow(10, Double(decimals))
+        if unitIndex > 0, (scaled * factor).rounded() / factor >= 1_024 {
+            unitIndex -= 1
+            scaled = value / byteUnits[unitIndex].threshold
         }
+        return String(format: "%.\(decimals)f %@", scaled, byteUnits[unitIndex].name)
     }
 
     nonisolated static func formatBytesPerSecond(_ bytesPerSecond: Double) -> String {
         let absValue = abs(bytesPerSecond)
-        switch absValue {
-        case 1_000_000_000...:
-            return String(format: "%.1f GB/s", bytesPerSecond / 1_000_000_000)
-        case 1_000_000...:
-            return String(format: "%.1f MB/s", bytesPerSecond / 1_000_000)
-        default:
-            return String(format: "%.1f KB/s", bytesPerSecond / 1_000)
+        guard absValue >= 1_000 else {
+            return String(format: "%@%.1f KB/s", signPrefix(bytesPerSecond), absValue / 1_000)
         }
+
+        var unitIndex = rateUnits.firstIndex { absValue >= $0.threshold } ?? rateUnits.count - 1
+        var scaled = bytesPerSecond / rateUnits[unitIndex].threshold
+        if unitIndex > 0, (abs(scaled) * 10).rounded() / 10 >= 1_000 {
+            unitIndex -= 1
+            scaled = bytesPerSecond / rateUnits[unitIndex].threshold
+        }
+        return String(format: "%@%.1f %@", signPrefix(bytesPerSecond), abs(scaled), rateUnits[unitIndex].name)
+    }
+
+    nonisolated private static func signPrefix(_ value: Double) -> String {
+        value < 0 ? "-" : ""
     }
 
     /// 磁盘容量展示（1000 进制，与系统设置 / 柠檬清理一致）

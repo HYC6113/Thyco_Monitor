@@ -18,14 +18,6 @@ struct SpeedTestPanelView: View {
     private var strings: MonitorStrings { MonitorStrings(language: language) }
     private var palette: MonitorPalette { .of(colorScheme) }
 
-    private var downloadColor: Color {
-        palette.batteryCharging
-    }
-
-    private var uploadColor: Color {
-        colorScheme == .dark ? Color(hex: 0xBF5AF2) : Color(hex: 0xAF52DE)
-    }
-
     private static let headerCapsuleHeight: CGFloat = 20
     private static let headerCapsuleStroke: CGFloat = 0.5
 
@@ -36,7 +28,11 @@ struct SpeedTestPanelView: View {
             VStack(spacing: 0) {
                 header
                 HStack(alignment: .top, spacing: TypeRacingWindowLayout.outerPadding) {
-                    speedCard
+                    SpeedTestSpeedCardView(
+                        model: model,
+                        strings: strings,
+                        colorScheme: colorScheme
+                    )
                     identityCard
                 }
                 // 顶栏底边到两栏顶边，补上 Type Racing 追车屏幕相对内容区的 6pt 内缩，
@@ -155,7 +151,256 @@ struct SpeedTestPanelView: View {
 
     // MARK: - 测速
 
-    private var speedCard: some View {
+    // MARK: - 网络身份
+
+    private var identityCard: some View {
+        MonitorCard(colorScheme: colorScheme, cornerRadius: TypeRacingWindowLayout.speedTestCardCornerRadius) {
+            identityBody
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var identityHeader: some View {
+        let tint = palette.primaryText
+        return Button {
+            model.loadIdentity()
+        } label: {
+            HStack(spacing: 4) {
+                Text(strings.ipInfoTitle)
+                    .font(.system(size: 11, weight: .semibold))
+                    .lineLimit(1)
+                Group {
+                    if model.isRefreshingIdentity {
+                        ProgressView()
+                            .controlSize(.small)
+                            .scaleEffect(0.55)
+                    } else {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 10, weight: .semibold))
+                    }
+                }
+                .frame(width: 12, height: 12)
+            }
+            .foregroundStyle(tint.opacity(isRefreshHovering ? 0.95 : 0.72))
+            .frame(height: Self.headerCapsuleHeight)
+            .padding(.horizontal, 8)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(tint.opacity(isRefreshHovering ? 0.14 : 0.08))
+            )
+            .overlay(
+                Capsule(style: .continuous)
+                    .strokeBorder(
+                        tint.opacity(isRefreshHovering ? 0.45 : 0.28),
+                        lineWidth: Self.headerCapsuleStroke
+                    )
+            )
+        }
+        .buttonStyle(.plain)
+        .disabled(model.isRefreshingIdentity)
+        .frame(height: Self.headerCapsuleHeight)
+        .contentShape(Capsule())
+        .onHover { isRefreshHovering = $0 }
+        .accessibilityLabel(strings.ipRefresh)
+    }
+
+    @ViewBuilder
+    private var identityBody: some View {
+        if let info = model.info {
+            let rows = infoRows(info)
+            VStack(spacing: 0) {
+                ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
+                    identityRow(row, showsDivider: index < rows.count - 1)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if model.identityState == .failed {
+            VStack(spacing: 8) {
+                Spacer(minLength: 0)
+                Text(strings.ipUnavailable)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(palette.secondaryText)
+                Button(strings.ipRefresh) {
+                    model.loadIdentity()
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(palette.accent)
+                Spacer(minLength: 0)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            VStack(spacing: 8) {
+                Spacer(minLength: 0)
+                ProgressView()
+                    .controlSize(.small)
+                Text(strings.ipLoading)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(palette.secondaryText)
+                Spacer(minLength: 0)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private func identityRow(_ row: IdentityRow, showsDivider: Bool) -> some View {
+        HStack(alignment: .center, spacing: 6) {
+            Text(row.label)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(palette.secondaryText)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .frame(width: 48, alignment: .leading)
+            Text(row.value)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(palette.primaryText)
+                .monospacedDigit()
+                .multilineTextAlignment(.trailing)
+                .lineLimit(2)
+                .minimumScaleFactor(0.65)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+            if row.canReveal {
+                Button {
+                    isIPAddressVisible.toggle()
+                } label: {
+                    Image(systemName: isIPAddressVisible ? "eye.slash" : "eye")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(palette.secondaryText.opacity(isIPVisibilityHovering ? 1 : 0.72))
+                        .frame(width: 16, height: 16)
+                }
+                .buttonStyle(.plain)
+                .contentShape(Rectangle())
+                .onHover { isIPVisibilityHovering = $0 }
+                .accessibilityLabel(isIPAddressVisible ? strings.ipHide : strings.ipShow)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay(alignment: .bottom) {
+            if showsDivider {
+                Rectangle()
+                    .fill(palette.cardBorder)
+                    .frame(height: 0.5)
+            }
+        }
+    }
+
+    // MARK: - 文案
+
+    private func infoRows(_ info: PublicNetworkInfo) -> [IdentityRow] {
+        [
+            IdentityRow(
+                label: strings.ipAddressLabel,
+                value: ipAddressText(info.ip),
+                canReveal: !display(info.ip).isEmpty && display(info.ip) != "—"
+            ),
+            IdentityRow(label: strings.ipCountryLabel, value: countryText(info)),
+            IdentityRow(label: strings.ipLocationLabel, value: locationText(info)),
+            IdentityRow(label: strings.ipTimezoneLabel, value: timezoneText(info)),
+            IdentityRow(label: strings.ipISPLabel, value: ispText(info)),
+            IdentityRow(label: strings.ipNodeLabel, value: nodeText(info))
+        ]
+    }
+
+    /// 测过速后显示实际连接的 Ookla 节点；此前只有 Cloudflare 接入点可显示。
+    private func nodeText(_ info: PublicNetworkInfo) -> String {
+        if let label = model.server?.label, !label.isEmpty { return label }
+        return display(info.colo)
+    }
+
+    private func countryText(_ info: PublicNetworkInfo) -> String {
+        let code = info.countryCode
+        let chinese = code.flatMap { Locale(identifier: "zh-Hans").localizedString(forRegionCode: $0) }
+        let english = code.flatMap { Locale(identifier: "en").localizedString(forRegionCode: $0) }
+        if language == .chs, let chinese, !chinese.isEmpty {
+            if let english, !english.isEmpty,
+               english.caseInsensitiveCompare(chinese) != .orderedSame {
+                return "\(chinese) \(english)"
+            }
+            return chinese
+        }
+        if let english, !english.isEmpty { return english }
+        return display(info.countryName)
+    }
+
+    /// 中文界面下大陆 IP 优先用国内 IP 库的中文城市。
+    private func locationText(_ info: PublicNetworkInfo) -> String {
+        let candidates = if language == .chs, let chinese = info.chinese, chinese.city != nil {
+            [chinese.city, chinese.province]
+        } else {
+            [info.city, info.region]
+        }
+        var parts: [String] = []
+        for part in candidates {
+            guard let part, !part.isEmpty else { continue }
+            if parts.contains(where: { $0.caseInsensitiveCompare(part) == .orderedSame }) { continue }
+            parts.append(part)
+        }
+        if !parts.isEmpty {
+            return parts.joined(separator: language == .chs ? " · " : ", ")
+        }
+        if let latitude = info.latitude, let longitude = info.longitude {
+            return String(format: "%.2f, %.2f", latitude, longitude)
+        }
+        return "—"
+    }
+
+    private func timezoneText(_ info: PublicNetworkInfo) -> String {
+        guard let identifier = info.timeZoneID, let zone = TimeZone(identifier: identifier) else {
+            return "—"
+        }
+        let locale = Locale(identifier: language == .chs ? "zh-Hans" : "en")
+        let style: TimeZone.NameStyle = zone.isDaylightSavingTime() ? .daylightSaving : .standard
+        let name = zone.localizedName(for: style, locale: locale) ?? identifier
+        let seconds = zone.secondsFromGMT()
+        let sign = seconds >= 0 ? "+" : "-"
+        let absolute = abs(seconds)
+        let hours = absolute / 3600
+        let minutes = (absolute % 3600) / 60
+        let utc = minutes == 0
+            ? "UTC\(sign)\(hours)"
+            : String(format: "UTC%@%d:%02d", sign, hours, minutes)
+        return "\(name) · \(utc)"
+    }
+
+    private func ispText(_ info: PublicNetworkInfo) -> String {
+        if language == .chs, let isp = info.chinese?.isp { return isp }
+        if let isp = info.isp, !isp.isEmpty { return isp }
+        guard let asn = info.asn, !asn.isEmpty else { return "—" }
+        return asn.hasPrefix("AS") ? asn : "AS\(asn)"
+    }
+
+    private func ipAddressText(_ ip: String) -> String {
+        let shown = display(ip)
+        if shown == "—" || isIPAddressVisible { return shown }
+        return "••••••••"
+    }
+
+    private func display(_ value: String?) -> String {
+        guard let value, !value.isEmpty else { return "—" }
+        return value
+    }
+
+}
+
+/// 实时表盘与统计独立观察 `SpeedTestModel`；测速期间每秒约 8 次刷新不会带着身份卡一起重算。
+private struct SpeedTestSpeedCardView: View {
+    let model: SpeedTestModel
+    let strings: MonitorStrings
+    let colorScheme: ColorScheme
+
+    @State private var isGaugeHovering = false
+
+    private var palette: MonitorPalette { .of(colorScheme) }
+
+    private var downloadColor: Color {
+        palette.batteryCharging
+    }
+
+    private var uploadColor: Color {
+        colorScheme == .dark ? Color(hex: 0xBF5AF2) : Color(hex: 0xAF52DE)
+    }
+
+    var body: some View {
         MonitorCard(colorScheme: colorScheme, cornerRadius: TypeRacingWindowLayout.speedTestCardCornerRadius) {
             VStack(spacing: 0) {
                 gauge
@@ -366,141 +611,6 @@ struct SpeedTestPanelView: View {
         .frame(maxWidth: .infinity)
     }
 
-    // MARK: - 网络身份
-
-    private var identityCard: some View {
-        MonitorCard(colorScheme: colorScheme, cornerRadius: TypeRacingWindowLayout.speedTestCardCornerRadius) {
-            identityBody
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private var identityHeader: some View {
-        let tint = palette.primaryText
-        return Button {
-            model.loadIdentity()
-        } label: {
-            HStack(spacing: 4) {
-                Text(strings.ipInfoTitle)
-                    .font(.system(size: 11, weight: .semibold))
-                    .lineLimit(1)
-                Group {
-                    if model.isRefreshingIdentity {
-                        ProgressView()
-                            .controlSize(.small)
-                            .scaleEffect(0.55)
-                    } else {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 10, weight: .semibold))
-                    }
-                }
-                .frame(width: 12, height: 12)
-            }
-            .foregroundStyle(tint.opacity(isRefreshHovering ? 0.95 : 0.72))
-            .frame(height: Self.headerCapsuleHeight)
-            .padding(.horizontal, 8)
-            .background(
-                Capsule(style: .continuous)
-                    .fill(tint.opacity(isRefreshHovering ? 0.14 : 0.08))
-            )
-            .overlay(
-                Capsule(style: .continuous)
-                    .strokeBorder(
-                        tint.opacity(isRefreshHovering ? 0.45 : 0.28),
-                        lineWidth: Self.headerCapsuleStroke
-                    )
-            )
-        }
-        .buttonStyle(.plain)
-        .disabled(model.isRefreshingIdentity)
-        .frame(height: Self.headerCapsuleHeight)
-        .contentShape(Capsule())
-        .onHover { isRefreshHovering = $0 }
-        .accessibilityLabel(strings.ipRefresh)
-    }
-
-    @ViewBuilder
-    private var identityBody: some View {
-        if let info = model.info {
-            let rows = infoRows(info)
-            VStack(spacing: 0) {
-                ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
-                    identityRow(row, showsDivider: index < rows.count - 1)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if model.identityState == .failed {
-            VStack(spacing: 8) {
-                Spacer(minLength: 0)
-                Text(strings.ipUnavailable)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(palette.secondaryText)
-                Button(strings.ipRefresh) {
-                    model.loadIdentity()
-                }
-                .buttonStyle(.plain)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(palette.accent)
-                Spacer(minLength: 0)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else {
-            VStack(spacing: 8) {
-                Spacer(minLength: 0)
-                ProgressView()
-                    .controlSize(.small)
-                Text(strings.ipLoading)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(palette.secondaryText)
-                Spacer(minLength: 0)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-    }
-
-    private func identityRow(_ row: IdentityRow, showsDivider: Bool) -> some View {
-        HStack(alignment: .center, spacing: 6) {
-            Text(row.label)
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(palette.secondaryText)
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-                .frame(width: 48, alignment: .leading)
-            Text(row.value)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(palette.primaryText)
-                .monospacedDigit()
-                .multilineTextAlignment(.trailing)
-                .lineLimit(2)
-                .minimumScaleFactor(0.65)
-                .frame(maxWidth: .infinity, alignment: .trailing)
-            if row.canReveal {
-                Button {
-                    isIPAddressVisible.toggle()
-                } label: {
-                    Image(systemName: isIPAddressVisible ? "eye.slash" : "eye")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(palette.secondaryText.opacity(isIPVisibilityHovering ? 1 : 0.72))
-                        .frame(width: 16, height: 16)
-                }
-                .buttonStyle(.plain)
-                .contentShape(Rectangle())
-                .onHover { isIPVisibilityHovering = $0 }
-                .accessibilityLabel(isIPAddressVisible ? strings.ipHide : strings.ipShow)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .overlay(alignment: .bottom) {
-            if showsDivider {
-                Rectangle()
-                    .fill(palette.cardBorder)
-                    .frame(height: 0.5)
-            }
-        }
-    }
-
-    // MARK: - 文案
-
     private var heroText: String {
         switch model.phase {
         case .latency:
@@ -623,100 +733,6 @@ struct SpeedTestPanelView: View {
         case .upload, .finished: uploadColor
         default: palette.primaryText
         }
-    }
-
-    private func infoRows(_ info: PublicNetworkInfo) -> [IdentityRow] {
-        [
-            IdentityRow(
-                label: strings.ipAddressLabel,
-                value: ipAddressText(info.ip),
-                canReveal: !display(info.ip).isEmpty && display(info.ip) != "—"
-            ),
-            IdentityRow(label: strings.ipCountryLabel, value: countryText(info)),
-            IdentityRow(label: strings.ipLocationLabel, value: locationText(info)),
-            IdentityRow(label: strings.ipTimezoneLabel, value: timezoneText(info)),
-            IdentityRow(label: strings.ipISPLabel, value: ispText(info)),
-            IdentityRow(label: strings.ipNodeLabel, value: nodeText(info))
-        ]
-    }
-
-    /// 测过速后显示实际连接的 Ookla 节点；此前只有 Cloudflare 接入点可显示。
-    private func nodeText(_ info: PublicNetworkInfo) -> String {
-        if let label = model.server?.label, !label.isEmpty { return label }
-        return display(info.colo)
-    }
-
-    private func countryText(_ info: PublicNetworkInfo) -> String {
-        let code = info.countryCode
-        let chinese = code.flatMap { Locale(identifier: "zh-Hans").localizedString(forRegionCode: $0) }
-        let english = code.flatMap { Locale(identifier: "en").localizedString(forRegionCode: $0) }
-        if language == .chs, let chinese, !chinese.isEmpty {
-            if let english, !english.isEmpty,
-               english.caseInsensitiveCompare(chinese) != .orderedSame {
-                return "\(chinese) \(english)"
-            }
-            return chinese
-        }
-        if let english, !english.isEmpty { return english }
-        return display(info.countryName)
-    }
-
-    /// 中文界面下大陆 IP 优先用国内 IP 库的中文城市。
-    private func locationText(_ info: PublicNetworkInfo) -> String {
-        let candidates = if language == .chs, let chinese = info.chinese, chinese.city != nil {
-            [chinese.city, chinese.province]
-        } else {
-            [info.city, info.region]
-        }
-        var parts: [String] = []
-        for part in candidates {
-            guard let part, !part.isEmpty else { continue }
-            if parts.contains(where: { $0.caseInsensitiveCompare(part) == .orderedSame }) { continue }
-            parts.append(part)
-        }
-        if !parts.isEmpty {
-            return parts.joined(separator: language == .chs ? " · " : ", ")
-        }
-        if let latitude = info.latitude, let longitude = info.longitude {
-            return String(format: "%.2f, %.2f", latitude, longitude)
-        }
-        return "—"
-    }
-
-    private func timezoneText(_ info: PublicNetworkInfo) -> String {
-        guard let identifier = info.timeZoneID, let zone = TimeZone(identifier: identifier) else {
-            return "—"
-        }
-        let locale = Locale(identifier: language == .chs ? "zh-Hans" : "en")
-        let style: TimeZone.NameStyle = zone.isDaylightSavingTime() ? .daylightSaving : .standard
-        let name = zone.localizedName(for: style, locale: locale) ?? identifier
-        let seconds = zone.secondsFromGMT()
-        let sign = seconds >= 0 ? "+" : "-"
-        let absolute = abs(seconds)
-        let hours = absolute / 3600
-        let minutes = (absolute % 3600) / 60
-        let utc = minutes == 0
-            ? "UTC\(sign)\(hours)"
-            : String(format: "UTC%@%d:%02d", sign, hours, minutes)
-        return "\(name) · \(utc)"
-    }
-
-    private func ispText(_ info: PublicNetworkInfo) -> String {
-        if language == .chs, let isp = info.chinese?.isp { return isp }
-        if let isp = info.isp, !isp.isEmpty { return isp }
-        guard let asn = info.asn, !asn.isEmpty else { return "—" }
-        return asn.hasPrefix("AS") ? asn : "AS\(asn)"
-    }
-
-    private func ipAddressText(_ ip: String) -> String {
-        let shown = display(ip)
-        if shown == "—" || isIPAddressVisible { return shown }
-        return "••••••••"
-    }
-
-    private func display(_ value: String?) -> String {
-        guard let value, !value.isEmpty else { return "—" }
-        return value
     }
 
     private static let arcStart = 0.12

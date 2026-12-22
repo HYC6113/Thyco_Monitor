@@ -165,6 +165,9 @@ final class SpeedTestModel {
         runID = UUID()
         runTask?.cancel()
         runTask = nil
+        // run 可能正等待面板打开时预取的目录；取消它才能真正中断正在进行的目录请求。
+        candidatesTask?.cancel()
+        candidatesTask = nil
         guard isRunning else { return }
         phase = .idle
         gaugeMegabits = 0

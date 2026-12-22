@@ -28,15 +28,16 @@ enum StorageCleanerAppService {
 
     @MainActor
     @discardableResult
-    static func pickApp() -> StorageCleanerAppInfo? {
+    static func pickApp(language: AppLanguage) -> StorageCleanerAppInfo? {
+        let strings = MonitorStrings(language: language)
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
         panel.allowedContentTypes = [.application]
         panel.directoryURL = URL(fileURLWithPath: "/Applications")
-        panel.prompt = "选择"
-        panel.message = "选择用于清理存储空间的 App"
+        panel.prompt = strings.cleanerPickerPrompt
+        panel.message = strings.cleanerPickerMessage
 
         guard panel.runModal() == .OK, let url = panel.url else { return nil }
 

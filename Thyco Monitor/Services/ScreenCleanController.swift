@@ -154,10 +154,10 @@ final class ScreenCleanController {
                 forName: NSWindow.didResignKeyNotification,
                 object: nil,
                 queue: .main
-            ) { [weak self] notification in
+            ) { [weak self] _ in
                 MainActor.assumeIsolated {
-                    guard let self, let window = notification.object as? NSWindow else { return }
-                    guard window === self.preferredKeyWindow else { return }
+                    guard let self, let window = self.preferredKeyWindow else { return }
+                    guard window.isKeyWindow == false else { return }
                     self.reclaimKeyboardFocus()
                 }
             }

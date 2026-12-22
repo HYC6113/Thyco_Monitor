@@ -369,7 +369,12 @@ struct SoundCard: View {
                         optionCount: viewModel.outputDevices.count,
                         emptyPlaceholder: strings.noOutputDevice
                     )
-                    volumeField
+                    SoundVolumeField(
+                        viewModel: viewModel,
+                        strings: strings,
+                        colorScheme: colorScheme,
+                        palette: palette
+                    )
                 }
 
                 CardSectionDivider(color: palette.cardBorder)
@@ -385,7 +390,12 @@ struct SoundCard: View {
                         optionCount: viewModel.inputDevices.count,
                         emptyPlaceholder: strings.noInputDevice
                     )
-                    balanceField
+                    SoundBalanceField(
+                        viewModel: viewModel,
+                        strings: strings,
+                        colorScheme: colorScheme,
+                        palette: palette
+                    )
                 }
             }
         }
@@ -466,13 +476,22 @@ struct SoundCard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private var volumeField: some View {
+}
+
+/// 音量控件只观察音量与面板活跃状态；拖动滑块不会重算整张声音卡片和设备标签。
+private struct SoundVolumeField: View {
+    let viewModel: SystemMonitorViewModel
+    let strings: MonitorStrings
+    let colorScheme: ColorScheme
+    let palette: MonitorPalette
+
+    var body: some View {
         let volume = Binding(
             get: { viewModel.volume },
             set: { viewModel.updateVolume($0) }
         )
 
-        return VStack(alignment: .leading, spacing: CardRhythm.labelGap + 2) {
+        VStack(alignment: .leading, spacing: CardRhythm.labelGap + 2) {
             HStack(spacing: 6) {
                 Text(strings.volume)
                     .font(.system(size: 10, weight: .medium))
@@ -495,19 +514,29 @@ struct SoundCard: View {
                 value: volume,
                 range: 0...100,
                 accent: palette.accent,
-                showTooltip: false
+                showTooltip: false,
+                accessibilityLabel: strings.volume,
+                accessibilityValue: "\(Int(volume.wrappedValue.rounded()))%"
             )
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
+}
 
-    private var balanceField: some View {
+/// 平衡控件只观察声道平衡；拖动时不会重算设备标签与上半部分控件。
+private struct SoundBalanceField: View {
+    let viewModel: SystemMonitorViewModel
+    let strings: MonitorStrings
+    let colorScheme: ColorScheme
+    let palette: MonitorPalette
+
+    var body: some View {
         let balance = Binding(
             get: { viewModel.balance },
             set: { viewModel.updateBalance($0) }
         )
 
-        return VStack(alignment: .leading, spacing: CardRhythm.labelGap + 2) {
+        VStack(alignment: .leading, spacing: CardRhythm.labelGap + 2) {
             Text(strings.balance)
                 .font(.system(size: 10, weight: .medium))
                 .foregroundStyle(palette.secondaryText)
@@ -519,7 +548,10 @@ struct SoundCard: View {
                     value: balance,
                     range: -50...50,
                     accent: palette.accent,
-                    showTooltip: true
+                    showTooltip: true,
+                    accessibilityLabel: strings.balance,
+                    accessibilityValue: "\(Int(balance.wrappedValue))",
+                    accessibilityStep: 5
                 )
 
                 PanelChannelBadge(label: "R") { viewModel.updateBalance(0) }

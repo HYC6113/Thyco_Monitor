@@ -3,6 +3,11 @@ import AppKit
 /// 将物理按键映射为游戏字符，避免中文输入法把候选字当作输入。
 /// 字母键受 Shift / Caps Lock 影响；数字和标点只看 Shift，对应美式键盘上的符号。
 enum TypeRacingKeyInput {
+    /// Command/Control 组合是系统或应用快捷键，不能按物理字符送进游戏。
+    static func isShortcutEvent(_ event: NSEvent) -> Bool {
+        !event.modifierFlags.intersection([.command, .control]).isEmpty
+    }
+
     static func character(from event: NSEvent) -> Character? {
         let shift = event.modifierFlags.contains(.shift)
         let capsLock = event.modifierFlags.contains(.capsLock)

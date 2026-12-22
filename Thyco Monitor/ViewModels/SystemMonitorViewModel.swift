@@ -112,6 +112,8 @@ final class SystemMonitorViewModel {
     private let batteryObserver = BatteryPowerSourceObserver()
     private let audioManager = AudioManager()
     private var volumeBeforeMute: Double?
+    /// 最近一次已知的非零音量；系统在应用外静音后仍能恢复到合理音量。
+    private var lastNonZeroVolume: Double = 50
     private var isMonitoring = false
     private var monitoringGeneration: UInt = 0
     private var desktopUpdateGeneration: UInt = 0
@@ -197,6 +199,7 @@ final class SystemMonitorViewModel {
     func updateVolume(_ newValue: Double) {
         let effective = max(0, min(100, newValue.rounded()))
         if effective > 0 {
+            lastNonZeroVolume = effective
             volumeBeforeMute = nil
         }
         audioManager.setVolume(effective)
@@ -204,11 +207,13 @@ final class SystemMonitorViewModel {
 
     func toggleVolumeMute() {
         if volume <= 0 {
-            guard let restore = volumeBeforeMute else { return }
+            let scalar = audioManager.unmutedOutputVolume().flatMap { $0 > 0 ? $0 : nil }
+            let restore = volumeBeforeMute ?? scalar ?? lastNonZeroVolume
             volumeBeforeMute = nil
             audioManager.setVolume(restore)
         } else {
             volumeBeforeMute = volume
+            lastNonZeroVolume = volume
             audioManager.setVolume(0)
         }
     }
@@ -249,7 +254,7 @@ final class SystemMonitorViewModel {
     func openStorageCleanerApp() {
         Task {
             if StorageCleanerAppService.savedApp() == nil {
-                guard StorageCleanerAppService.pickApp() != nil else { return }
+                guard StorageCleanerAppService.pickApp(language: appLanguage) != nil else { return }
                 refreshStorageCleanerApp()
             }
             let success = await StorageCleanerAppService.openApp()
@@ -260,7 +265,7 @@ final class SystemMonitorViewModel {
     }
 
     func pickStorageCleanerApp() {
-        guard StorageCleanerAppService.pickApp() != nil else { return }
+        guard StorageCleanerAppService.pickApp(language: appLanguage) != nil else { return }
         refreshStorageCleanerApp()
     }
 
@@ -379,6 +384,7 @@ final class SystemMonitorViewModel {
         update(\.volume, to: audioManager.volume)
         update(\.balance, to: audioManager.balance)
         if volume > 0 {
+            lastNonZeroVolume = volume
             volumeBeforeMute = nil
         }
     }

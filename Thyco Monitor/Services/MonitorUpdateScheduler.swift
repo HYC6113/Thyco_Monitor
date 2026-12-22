@@ -66,7 +66,9 @@ final class MonitorUpdateScheduler {
     }
 
     deinit {
-        stop()
+        MainActor.assumeIsolated {
+            stop()
+        }
     }
 
     private func makeTimer(

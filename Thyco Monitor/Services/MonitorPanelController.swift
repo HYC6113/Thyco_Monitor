@@ -268,6 +268,8 @@ final class MonitorPanelController {
         // 本地监视器：在本应用程序内发生的点击和按键
         localEventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] event in
             guard let self else { return event }
+            // 选择清理 App 等模态面板期间，不要让主面板的点外关闭逻辑吞掉面板内点击。
+            guard NSApp.modalWindow == nil else { return event }
             switch event.type {
             case .keyDown where event.keyCode == 53: // Esc
                 // 仅主面板处于关键窗口或可见且无其他窗口接管焦点时关闭，避免抢走小游戏 Esc

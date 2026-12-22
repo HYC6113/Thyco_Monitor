@@ -31,6 +31,8 @@ struct Thyco_MonitorApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
     private var statusBarClickMonitor: Any?
+    /// 状态栏点击的真实发生时刻，用来区分「点击状态栏导致的失活」和键盘切走等其他失活。
+    private var statusBarClickTime: TimeInterval = 0
     private let monitorViewModel = SystemMonitorViewModel()
     private let screenCleanController = ScreenCleanController()
     private let typeRacingGameController = TypeRacingGameController()
@@ -62,12 +64,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func applicationDidResignActive() {
-        // 面板打开后再次点菜单栏图标时，系统会先让应用失活。
-        // 这次点击要交给状态栏开关处理，不能在这里先关掉再被 toggle 重新打开。
-        if StatusItemGeometry.screenFrame(of: statusItem?.button)?.contains(NSEvent.mouseLocation) == true {
-            return
+        // 面板打开后再次点菜单栏图标时，系统可能先让应用失活，再派发鼠标事件。
+        // 延后一轮事件处理，让状态栏点击监听先记录真实点击并完成 toggle；只有确认没有
+        // 状态栏点击时才关闭。不能再看光标位置：鼠标停在图标上按 Cmd+Tab 也会走到这里。
+        let clickTime = statusBarClickTime
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !NSApp.isActive, self.statusBarClickTime == clickTime else { return }
+            self.panelController.close()
         }
-        panelController.close()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -162,6 +166,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return event
             }
 
+            self.statusBarClickTime = ProcessInfo.processInfo.systemUptime
             self.panelController.toggle()
             return nil
         }

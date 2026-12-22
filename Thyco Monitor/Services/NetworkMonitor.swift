@@ -85,39 +85,42 @@ enum NetworkMonitor {
         }
 
         // 以 wlanChannel / 动态 store 的 CHANNEL 为准；不用 serviceActive() 或 activePHYMode()。
-        if interface.wlanChannel() != nil {
-            return true
-        }
+        let hasChannel = interface.wlanChannel() != nil
+        // 与旧逻辑一致：只有没有 CHANNEL 时才读取 SSID（避免不必要地触发定位权限路径）。
+        let ssid = hasChannel ? nil : interface.ssid()
+        let airportInfo = hasChannel || !(ssid ?? "").isEmpty
+            ? nil
+            : wifiAssociationInfo(interfaceName: interface.interfaceName ?? "en0")
+        return wifiAssociationState(
+            powerOn: true,
+            hasChannel: hasChannel,
+            ssid: ssid,
+            airportInfo: airportInfo
+        )
+    }
 
-        if let ssid = interface.ssid(), !ssid.isEmpty {
-            return true
-        }
-
-        return wifiAssociatedViaDynamicStore(interfaceName: interface.interfaceName ?? "en0")
+    /// 仅凭「射频已开」不能判定联网；必须看到已关联 AP 的证据。纯函数便于属性验证历史误判。
+    nonisolated static func wifiAssociationState(
+        powerOn: Bool,
+        hasChannel: Bool,
+        ssid: String?,
+        airportInfo: [String: Any]?
+    ) -> Bool {
+        guard powerOn else { return false }
+        if hasChannel { return true }
+        if let ssid, !ssid.isEmpty { return true }
+        guard let airportInfo else { return false }
+        if airportInfo["CHANNEL"] != nil { return true }
+        if let ssid = airportInfo["SSID_STR"] as? String, !ssid.isEmpty { return true }
+        if let ssidData = airportInfo["SSID"] as? Data, !ssidData.isEmpty { return true }
+        return false
     }
 
     /// 通过 SystemConfiguration 读取 AirPort 状态；不依赖定位权限，CHANNEL 仅在已关联时出现。
-    nonisolated private static func wifiAssociatedViaDynamicStore(interfaceName: String) -> Bool {
-        guard let store = dynamicStore else { return false }
-
+    nonisolated private static func wifiAssociationInfo(interfaceName: String) -> [String: Any]? {
+        guard let store = dynamicStore else { return nil }
         let key = "State:/Network/Interface/\(interfaceName)/AirPort" as CFString
-        guard let info = SCDynamicStoreCopyValue(store, key) as? [String: Any] else {
-            return false
-        }
-
-        if info["CHANNEL"] != nil {
-            return true
-        }
-
-        if let ssid = info["SSID_STR"] as? String, !ssid.isEmpty {
-            return true
-        }
-
-        if let ssidData = info["SSID"] as? Data, !ssidData.isEmpty {
-            return true
-        }
-
-        return false
+        return SCDynamicStoreCopyValue(store, key) as? [String: Any]
     }
 
     nonisolated private static func readInterfaceBytes() -> NetworkInterfaceCounters? {

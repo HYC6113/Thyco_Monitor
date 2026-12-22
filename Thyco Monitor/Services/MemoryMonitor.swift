@@ -31,6 +31,37 @@ struct MemorySnapshot {
     let wiredDisplay: String
     let compressedDisplay: String
     let pressureLevel: MemoryPressureLevel
+
+    nonisolated static let unavailable = MemorySnapshot(
+        physicalDisplay: "—",
+        usedDisplay: "—",
+        cachedDisplay: "—",
+        swapDisplay: "—",
+        appDisplay: "—",
+        wiredDisplay: "—",
+        compressedDisplay: "—",
+        pressureLevel: .normal
+    )
+}
+
+/// `vm_statistics64` 中参与展示的页计数，单独抽出便于对计算口径做穷举/属性验证。
+nonisolated struct MemoryPageCounts: Equatable, Sendable {
+    var wired: UInt64
+    var compressed: UInt64
+    var purgeable: UInt64
+    var fileBacked: UInt64
+    var free: UInt64
+    var speculative: UInt64
+    var internalPages: UInt64
+}
+
+nonisolated struct MemoryUsage: Equatable, Sendable {
+    let appBytes: UInt64
+    let wiredBytes: UInt64
+    let compressedBytes: UInt64
+    let cachedBytes: UInt64
+    let availableBytes: UInt64
+    let usedBytes: UInt64
 }
 
 /// 内存监控：与「活动监视器 › 内存」标签页使用相同的系统数据源与计算公式。
@@ -39,7 +70,7 @@ enum MemoryMonitor {
     nonisolated private static let pageSize: UInt64 = {
         var size: vm_size_t = 0
         guard host_page_size(MachHost.port, &size) == KERN_SUCCESS, size > 0 else {
-            return UInt64(vm_kernel_page_size)
+            return UInt64(getpagesize())
         }
         return UInt64(size)
     }()
@@ -47,41 +78,70 @@ enum MemoryMonitor {
     nonisolated private static let physicalMemory = ProcessInfo.processInfo.physicalMemory
 
     nonisolated static func snapshot() -> MemorySnapshot {
-        let stats = vmStatistics64()
+        guard let stats = vmStatistics64() else {
+            return .unavailable
+        }
 
-        let wired = UInt64(stats.wire_count) * pageSize
-        let compressed = UInt64(stats.compressor_page_count) * pageSize
-        let purgeable = UInt64(stats.purgeable_count) * pageSize
-        let fileBacked = UInt64(stats.external_page_count) * pageSize
-        let free = UInt64(stats.free_count)
-        let speculative = UInt64(stats.speculative_count)
+        let counts = MemoryPageCounts(
+            wired: UInt64(stats.wire_count),
+            compressed: UInt64(stats.compressor_page_count),
+            purgeable: UInt64(stats.purgeable_count),
+            fileBacked: UInt64(stats.external_page_count),
+            free: UInt64(stats.free_count),
+            speculative: UInt64(stats.speculative_count),
+            internalPages: UInt64(stats.internal_page_count)
+        )
+        let usage = usage(from: counts, pageSize: pageSize, physicalMemory: physicalMemory)
+
+        return MemorySnapshot(
+            physicalDisplay: ByteFormatting.formatBytes(physicalMemory, decimals: 0),
+            usedDisplay: ByteFormatting.formatBytes(usage.usedBytes, decimals: 1),
+            cachedDisplay: ByteFormatting.formatBytes(usage.cachedBytes, decimals: 1),
+            swapDisplay: ByteFormatting.formatBytes(swapUsedBytes(), decimals: 0),
+            appDisplay: ByteFormatting.formatBytes(usage.appBytes, decimals: 1),
+            wiredDisplay: ByteFormatting.formatBytes(usage.wiredBytes, decimals: 1),
+            compressedDisplay: ByteFormatting.formatBytes(usage.compressedBytes, decimals: 1),
+            pressureLevel: MemoryPressureLevel.current()
+        )
+    }
+
+    /// 纯计算口径：与系统页统计分离，属性测试可遍历任意页计数/页大小/物理内存。
+    nonisolated static func usage(
+        from counts: MemoryPageCounts,
+        pageSize: UInt64,
+        physicalMemory: UInt64
+    ) -> MemoryUsage {
+        let wired = counts.wired * pageSize
+        let compressed = counts.compressed * pageSize
+        let purgeable = counts.purgeable * pageSize
+        let fileBacked = counts.fileBacked * pageSize
 
         // 已用细分：与活动监视器 breakdown 一致（单次 host_statistics64 快照，避免 sysctl 混读）
-        let internalBytes = UInt64(stats.internal_page_count) * pageSize
+        let internalBytes = counts.internalPages * pageSize
         let appMemory = internalBytes > purgeable ? internalBytes - purgeable : 0
         // 文件缓存 = File-backed + Purgeable
         let cached = fileBacked + purgeable
         // 已用 = 物理内存 − 可用内存 − 文件缓存；可用 = (free − speculative) × 页大小
         // 活动监视器底部「已使用内存」走此恒等式，而非简单相加 App+联动+压缩（两者约差 1GB 属正常分类口径差）
-        let available = free > speculative ? (free - speculative) * pageSize : 0
+        let available = counts.free > counts.speculative
+            ? (counts.free - counts.speculative) * pageSize
+            : 0
         let used = physicalMemory > available + cached
             ? physicalMemory - available - cached
             : appMemory + wired + compressed
 
-        return MemorySnapshot(
-            physicalDisplay: ByteFormatting.formatBytes(physicalMemory, decimals: 0),
-            usedDisplay: ByteFormatting.formatBytes(used, decimals: 1),
-            cachedDisplay: ByteFormatting.formatBytes(cached, decimals: 1),
-            swapDisplay: ByteFormatting.formatBytes(swapUsedBytes(), decimals: 0),
-            appDisplay: ByteFormatting.formatBytes(appMemory, decimals: 1),
-            wiredDisplay: ByteFormatting.formatBytes(wired, decimals: 1),
-            compressedDisplay: ByteFormatting.formatBytes(compressed, decimals: 1),
-            pressureLevel: MemoryPressureLevel.current()
+        return MemoryUsage(
+            appBytes: appMemory,
+            wiredBytes: wired,
+            compressedBytes: compressed,
+            cachedBytes: cached,
+            availableBytes: available,
+            usedBytes: used
         )
     }
 
-    /// 读取失败时返回全零结构，各项指标随之显示为 0。
-    nonisolated private static func vmStatistics64() -> vm_statistics64 {
+    /// 读取失败返回 nil，由调用方展示不可用，不能把全零结构代入公式误报为“内存已用满”。
+    nonisolated private static func vmStatistics64() -> vm_statistics64? {
         var stats = vm_statistics64()
         var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64>.size / MemoryLayout<integer_t>.size)
 
@@ -91,7 +151,7 @@ enum MemoryMonitor {
             }
         }
 
-        return result == KERN_SUCCESS ? stats : vm_statistics64()
+        return result == KERN_SUCCESS ? stats : nil
     }
 
     nonisolated private static func swapUsedBytes() -> UInt64 {

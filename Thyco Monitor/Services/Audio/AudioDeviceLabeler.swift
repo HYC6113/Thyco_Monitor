@@ -125,7 +125,7 @@ enum AudioDeviceLabeler {
     /// 仍然相同则按 UID 编一个稳定序号，避免列表行和点击目标叠在一起。
     static func labels(for devices: [AudioDevice], language: AppLanguage) -> [AudioDeviceLabel] {
         let groups = Dictionary(grouping: devices, by: \.groupingName)
-        return devices.map { device in
+        var labels = devices.map { device in
             let siblings = groups[device.groupingName] ?? [device]
             let name = device.displayName
             guard siblings.count > 1 else {
@@ -137,6 +137,47 @@ enum AudioDeviceLabeler {
                 qualifier: qualifier(for: device, among: siblings, language: language)
             )
         }
+
+        // 最短区分词可能碰巧相同（如两台不同传输方式的设备都取到了同一厂牌），
+        // 这会让同名设备在列表和辅助技术里无法区分。只对碰撞项回退到完整 token 路径。
+        let indexedGroups = Dictionary(grouping: devices.indices, by: { devices[$0].groupingName })
+        for indices in indexedGroups.values where indices.count > 1 {
+            let counts = Dictionary(grouping: indices, by: { labels[$0].qualifier ?? "" })
+                .mapValues(\.count)
+            let collidingIndices = indices.filter {
+                (counts[labels[$0].qualifier ?? ""] ?? 0) > 1
+            }
+            guard !collidingIndices.isEmpty else { continue }
+
+            let ordered = collidingIndices.sorted { lhs, rhs in
+                let left = devices[lhs]
+                let right = devices[rhs]
+                let uidOrder = left.uid.localizedStandardCompare(right.uid)
+                if uidOrder != .orderedSame { return uidOrder == .orderedAscending }
+                return left.id < right.id
+            }
+            var used = Set(indices.compactMap { labels[$0].qualifier })
+            for (position, index) in ordered.enumerated() {
+                let device = devices[index]
+                let ordinal = position + 1
+                let tokenPath = tokens(for: device, language: language).joined(separator: " · ")
+                let candidates = [
+                    tokenPath,
+                    tokenPath.isEmpty ? "" : "\(tokenPath) · \(ordinal)",
+                    "\(ordinal)"
+                ].filter { !$0.isEmpty }
+                var pick = candidates.first { !used.contains($0) }
+                if pick == nil {
+                    var suffix = 1
+                    while used.contains("\(ordinal) · \(suffix)") { suffix += 1 }
+                    pick = "\(ordinal) · \(suffix)"
+                }
+                let qualifier = pick ?? "\(ordinal)"
+                labels[index] = AudioDeviceLabel(id: device.id, name: device.displayName, qualifier: qualifier)
+                used.insert(qualifier)
+            }
+        }
+        return labels
     }
 
     private static func qualifier(

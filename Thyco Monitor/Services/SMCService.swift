@@ -2,7 +2,7 @@ import Foundation
 import IOKit
 
 /// SMC 读取服务（参考 macstate / iStat Menus 同类实现：AppleSMC + 数据类型解析）
-final class SMCService: @unchecked Sendable {
+nonisolated final class SMCService: @unchecked Sendable {
     nonisolated static let shared = SMCService()
 
     /// Intel 与 Apple Silicon 的 CPU 温度键，按优先级依次探测
@@ -75,7 +75,9 @@ final class SMCService: @unchecked Sendable {
 
     nonisolated private func fanCount() -> Int {
         if let cached = cachedFanCount { return cached }
-        let count = Int(readNumericValue(forKey: "FNum") ?? 0)
+        // 只缓存成功读取的 FNum；读取失败时下次采样继续重试。
+        guard let value = readNumericValue(forKey: "FNum") else { return 0 }
+        let count = Int(value)
         cachedFanCount = count
         return count
     }
@@ -83,7 +85,11 @@ final class SMCService: @unchecked Sendable {
     nonisolated private func openConnection() {
         lock.lock()
         defer { lock.unlock() }
+        openConnectionLocked()
+    }
 
+    /// 调用方持有 lock。首次打开失败后由后续读取重试，不把一次性失败固化到进程结束。
+    nonisolated private func openConnectionLocked() {
         guard connection == 0 else { return }
 
         let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSMC"))
@@ -106,6 +112,9 @@ final class SMCService: @unchecked Sendable {
 
     /// 调用方持有 lock，SMC 连接与传感器缓存使用同一个同步边界。
     nonisolated private func readNumericValue(forKey key: String) -> Double? {
+        if connection == 0 {
+            openConnectionLocked()
+        }
         guard connection != 0, let encodedKey = encodeSMCKey(key) else { return nil }
 
         var input = SMCKeyData()

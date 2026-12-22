@@ -178,6 +178,68 @@ struct Thyco_MonitorTests {
         #expect((expected.first ?? 0) > 0)
         #expect(visible.map(\.index) == expected)
         #expect(visible.first { $0.state == .current }?.index == engine.streamIndex)
+        let glyphs = engine.visibleGlyphItems()
+        #expect(glyphs.map(\.index) == visible.map(\.index))
+        #expect(glyphs.map(\.state) == visible.map(\.state))
+        #expect(glyphs.map { $0.baseX - engine.streamOffset } == visible.map(\.x))
+        let pixelOffset = (engine.streamOffset - engine.streamBaseFraction).rounded(.up)
+        for glyph in glyphs {
+            let oldSnappedX = (glyph.baseX - engine.streamOffset).rounded(.down)
+            #expect(glyph.baseX.rounded(.down) - pixelOffset == oldSnappedX)
+        }
+    }
+
+    @Test func panelConvergesToLastRequestedVisibilityAfterInterleavedAnimations() async throws {
+        // UI 动画成本高，按比例缩放：默认约 10 组，深跑最多 20 组。
+        let iterations = min(20, max(4, propertyCaseCount(0x9A9E1) / 10))
+        let seed = propertySeed(0x9A9E1)
+        var rng = SeededGenerator(seed: seed)
+
+        for iteration in 0..<iterations {
+            let item = NSStatusBar.system.statusItem(withLength: 24)
+            let controller = MonitorPanelController(
+                viewModel: SystemMonitorViewModel(isPreview: true),
+                statusItemButton: { item.button }
+            )
+            controller.configure()
+            defer {
+                controller.closeImmediately()
+                NSStatusBar.system.removeStatusItem(item)
+            }
+
+            var lastWasShow = false
+            let operationCount = rng.int(in: 1...6)
+            var operations: [String] = []
+            for _ in 0..<operationCount {
+                switch rng.int(in: 0...4) {
+                case 0, 1:
+                    controller.show()
+                    lastWasShow = true
+                    operations.append("show")
+                case 2, 3:
+                    controller.close()
+                    lastWasShow = false
+                    operations.append("close")
+                default:
+                    controller.closeImmediately()
+                    lastWasShow = false
+                    operations.append("closeImmediately")
+                }
+            }
+            let panel = try #require(controller.panel)
+            try await Task.sleep(for: .milliseconds(380))
+
+            #expect(panel.isVisible == lastWasShow, "seed=\(seed) iteration=\(iteration) operations=\(operations)")
+            if lastWasShow {
+                #expect(panel.alphaValue == 1, "seed=\(seed) iteration=\(iteration) operations=\(operations)")
+            }
+
+            // 复用同一面板，不允许每次 show 重新创建窗口。
+            controller.show()
+            try await Task.sleep(for: .milliseconds(380))
+            #expect(controller.panel === panel, "seed=\(seed) iteration=\(iteration)")
+            controller.closeImmediately()
+        }
     }
 
     private func networkMessage(index: UInt16, bytes: UInt64) -> Data {
@@ -304,12 +366,23 @@ struct TypeRacingCharacterTests {
         #expect(TypeRacingKeyInput.normalizedGameCharacter(from: keyEvent(0x00, capsLock: true)) == "A")
         #expect(TypeRacingKeyInput.normalizedGameCharacter(from: keyEvent(0x00, shift: true, capsLock: true)) == "a")
         #expect(TypeRacingKeyInput.character(from: keyEvent(0x12, shift: true, capsLock: true)) == "!")
+        #expect(TypeRacingKeyInput.isShortcutEvent(keyEvent(0x0D, command: true)))
+        #expect(TypeRacingKeyInput.isShortcutEvent(keyEvent(0x00, control: true)))
+        #expect(!TypeRacingKeyInput.isShortcutEvent(keyEvent(0x0D)))
     }
 
-    private func keyEvent(_ keyCode: UInt16, shift: Bool = false, capsLock: Bool = false) -> NSEvent {
+    private func keyEvent(
+        _ keyCode: UInt16,
+        shift: Bool = false,
+        capsLock: Bool = false,
+        command: Bool = false,
+        control: Bool = false
+    ) -> NSEvent {
         var flags = NSEvent.ModifierFlags()
         if shift { flags.insert(.shift) }
         if capsLock { flags.insert(.capsLock) }
+        if command { flags.insert(.command) }
+        if control { flags.insert(.control) }
         return NSEvent.keyEvent(
             with: .keyDown,
             location: .zero,

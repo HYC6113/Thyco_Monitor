@@ -67,14 +67,22 @@ enum TypeRacingWindowLayout {
     static func frameToLeft(of monitorPanelFrame: NSRect, on screen: NSRect) -> NSRect {
         let size = contentSize
         var originX = monitorPanelFrame.minX - size.width - gapBesideMonitorPanel
+        // 左侧空间不足时改放右侧，避免伴生面板被层级更高的主面板压住。
+        if originX < screen.minX + margin {
+            let rightX = monitorPanelFrame.maxX + gapBesideMonitorPanel
+            if rightX + size.width <= screen.maxX - margin {
+                originX = rightX
+            }
+        }
         var originY = monitorPanelFrame.midY - size.height / 2
 
-        let margin: CGFloat = 8
         originX = max(screen.minX + margin, originX)
         originY = max(screen.minY + margin, min(originY, screen.maxY - size.height - margin))
 
         return frame(size: size, origin: CGPoint(x: originX, y: originY))
     }
+
+    private static let margin: CGFloat = 8
 
     private static func frame(size: CGSize, origin: CGPoint) -> NSRect {
         NSRect(x: origin.x, y: origin.y, width: size.width, height: size.height)

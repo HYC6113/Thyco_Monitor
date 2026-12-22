@@ -25,6 +25,8 @@ struct MonitorStrings {
     var used: String { t("已用", "Used") }
     var total: String { t("总计", "Total") }
     var pickCleanerApp: String { t("选择清理工具", "Choose Cleaner") }
+    var cleanerPickerPrompt: String { t("选择", "Choose") }
+    var cleanerPickerMessage: String { t("选择用于清理存储空间的 App", "Choose an app to clean up storage") }
     var openCleanerApp: String { t("打开清理工具", "Open Cleaner") }
     var changeCleanerApp: String { t("更换应用", "Change App") }
     var clearCleanerApp: String { t("清除选择", "Clear Selection") }

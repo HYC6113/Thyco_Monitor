@@ -399,6 +399,7 @@ struct ToggleRow: View {
                 .controlSize(.mini)
                 .labelsHidden()
                 .scaleEffect(x: Self.switchHorizontalScale, y: 1.0, anchor: .trailing)
+                .accessibilityLabel(title)
         }
         .padding(.vertical, CardRhythm.rowGap)
         .overlay(alignment: .bottom) {
@@ -748,6 +749,9 @@ struct PanelCapsuleSlider: View {
     let range: ClosedRange<Double>
     let accent: Color
     var showTooltip: Bool = false
+    let accessibilityLabel: String
+    let accessibilityValue: String
+    var accessibilityStep: Double = 1
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var isHovering = false
@@ -798,6 +802,19 @@ struct PanelCapsuleSlider: View {
             )
         }
         .frame(height: 20)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilityLabel)
+        .accessibilityValue(accessibilityValue)
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment:
+                value = min(range.upperBound, value + accessibilityStep)
+            case .decrement:
+                value = max(range.lowerBound, value - accessibilityStep)
+            @unknown default:
+                break
+            }
+        }
     }
 }
 
