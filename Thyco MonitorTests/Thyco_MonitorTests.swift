@@ -42,7 +42,7 @@ struct Thyco_MonitorTests {
         #expect(panel.isVisible)
         controller.close()
         controller.show()
-        try await Task.sleep(for: .milliseconds(350))
+        try await waitUntil { panel.isVisible && panel.alphaValue == 1 }
 
         #expect(panel.isVisible)
         #expect(panel.alphaValue == 1)
@@ -227,7 +227,9 @@ struct Thyco_MonitorTests {
                 }
             }
             let panel = try #require(controller.panel)
-            try await Task.sleep(for: .milliseconds(380))
+            try await waitUntil {
+                panel.isVisible == lastWasShow && (!lastWasShow || panel.alphaValue == 1)
+            }
 
             #expect(panel.isVisible == lastWasShow, "seed=\(seed) iteration=\(iteration) operations=\(operations)")
             if lastWasShow {
@@ -236,9 +238,23 @@ struct Thyco_MonitorTests {
 
             // 复用同一面板，不允许每次 show 重新创建窗口。
             controller.show()
-            try await Task.sleep(for: .milliseconds(380))
+            try await waitUntil { panel.isVisible && panel.alphaValue == 1 }
             #expect(controller.panel === panel, "seed=\(seed) iteration=\(iteration)")
             controller.closeImmediately()
+        }
+    }
+
+    /// 动画耗时受测试宿主负载影响，不能固定 sleep 后断言；轮询到目标状态或超时再让断言失败。
+    private func waitUntil(timeout: Duration = .seconds(4), _ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now.advanced(by: timeout)
+        var pollsAfterDeadline = 0
+        while !condition() {
+            // 深跑时其它 MainActor 属性测试可能长时间占用主线程，第一次 sleep 醒来已超过
+            // 实际耗时 deadline，但动画此时才刚开始推进。超时后至少保留 20 次轮询，
+            // 给动画一个实际运行窗口；若状态始终不正确，仍会在约 4.4s 后断言失败。
+            if ContinuousClock.now >= deadline, pollsAfterDeadline >= 20 { break }
+            if ContinuousClock.now >= deadline { pollsAfterDeadline += 1 }
+            try await Task.sleep(for: .milliseconds(20))
         }
     }
 

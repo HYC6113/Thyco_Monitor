@@ -239,6 +239,7 @@ struct SpeedTestPropertyTests {
     }
 
     @Test func ooklaCandidateSelectionFollowsRouteAndHongKongPolicy() {
+        #expect(OoklaServerDirectory.proxyProbeCount == 8)
         let seed = propertySeed(0x00C1A)
         let count = propertyCaseCount(0x00C1A)
         var rng = SeededGenerator(seed: seed)
@@ -260,7 +261,7 @@ struct SpeedTestPropertyTests {
                 usesSystemProxy: true
             )
             let nearestHTTPS = nearest.filter { $0.httpsFunctional && !$0.host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-            #expect(proxy == Array(nearestHTTPS.prefix(4)), "seed=\(seed) iteration=\(iteration) proxy")
+            #expect(proxy == Array(nearestHTTPS.prefix(OoklaServerDirectory.proxyProbeCount)), "seed=\(seed) iteration=\(iteration) proxy")
 
             let direct = OoklaServerDirectory.candidates(
                 nearest: nearest,

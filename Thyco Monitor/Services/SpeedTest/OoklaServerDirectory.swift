@@ -77,7 +77,8 @@ nonisolated struct OoklaServerRecord: Sendable, Equatable {
 nonisolated enum OoklaServerDirectory {
     static let nearestURL = URL(string: "https://www.speedtest.net/api/js/servers?engine=js&https_functional=true&limit=20")!
     static let hongKongURL = URL(string: "https://www.speedtest.net/api/js/servers?engine=js&https_functional=true&limit=20&search=Hong%20Kong")!
-    private static let probeCount = 4
+    /// 代理路径留出更多候选：代理冷启动/规则分流时个别节点不可达，4 台容易退化成单点。
+    static let proxyProbeCount = 8
     /// 香港节点距离相近，到各节点的线路质量取决于用户所在运营商，因此全部参与探测。
     private static let hongKongProbeCount = 20
 
@@ -101,7 +102,7 @@ nonisolated enum OoklaServerDirectory {
     ) -> [OoklaServerRecord] {
         let nearestHTTPS = httpsRecords(nearest)
         if usesSystemProxy {
-            return Array(nearestHTTPS.prefix(probeCount))
+            return Array(nearestHTTPS.prefix(proxyProbeCount))
         }
         let nearestHongKongHTTPS = nearestHTTPS.filter(isHongKong)
         if !nearestHongKongHTTPS.isEmpty { return Array(nearestHongKongHTTPS.prefix(hongKongProbeCount)) }
@@ -168,17 +169,23 @@ nonisolated enum OoklaServerDirectory {
 
     /// 同时探测全部候选，按 HTTP 往返从快到慢排序，不可达的节点剔除；至少返回一台。
     /// 每台先发一次请求建立连接，再计第二次往返，避免 TCP/TLS 握手干扰排序。
+    /// 代理路径的首次建连包含 CONNECT/TLS 握手，单独给更宽的超时，不能按 RTT 的上限一刀切。
     /// 建立的连接留在 `session` 里，随后的试测复用它们。
-    static func rankedByLatency(_ servers: [SpeedTestServer], session: URLSession) async throws -> [SpeedTestServer] {
+    static func rankedByLatency(
+        _ servers: [SpeedTestServer],
+        session: URLSession,
+        coldStartTimeout: TimeInterval = 2,
+        sampleTimeout: TimeInterval = 2
+    ) async throws -> [SpeedTestServer] {
         try Task.checkCancellation()
         let samples = await withTaskGroup(of: (Int, Double)?.self) { group in
             for (index, server) in servers.enumerated() {
                 group.addTask {
                     let clock = ContinuousClock()
                     var elapsed: Double?
-                    for _ in 0..<2 {
+                    for attempt in 0..<2 {
                         var request = URLRequest(url: server.latencyURL)
-                        request.timeoutInterval = 2
+                        request.timeoutInterval = attempt == 0 ? coldStartTimeout : sampleTimeout
                         request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
                         let start = clock.now
                         do {

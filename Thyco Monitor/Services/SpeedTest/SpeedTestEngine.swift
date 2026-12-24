@@ -123,7 +123,12 @@ nonisolated struct SpeedTestEngine: Sendable {
         } else {
             try await OoklaServerDirectory.candidateServers(session: session, usesProxyRoute: usesProxyRoute)
         }
-        let ranked = try await OoklaServerDirectory.rankedByLatency(candidates, session: session)
+        let ranked = try await OoklaServerDirectory.rankedByLatency(
+            candidates,
+            session: session,
+            coldStartTimeout: usesProxyRoute ? 6 : 2,
+            sampleTimeout: usesProxyRoute ? 4 : 2
+        )
         // 身份刷新与目录探测并行；还没有本轮出口信息时跳过历史，不能沿用界面保留的旧 IP。
         let ip = await publicIP()
         try Task.checkCancellation()
@@ -275,6 +280,29 @@ nonisolated struct SpeedTestEngine: Sendable {
         guard (200...299).contains(http.statusCode) else { throw SpeedTestError.httpStatus(http.statusCode) }
     }
 
+    private static func isRetryableTransferError(_ error: Error) -> Bool {
+        guard let error = error as? URLError else { return false }
+        switch error.code {
+        case .timedOut, .networkConnectionLost, .cannotConnectToHost, .cannotFindHost,
+             .dnsLookupFailed, .notConnectedToInternet, .resourceUnavailable:
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// 正式传输以 deadline 为唯一截止；公共配置的 8s 请求超时短于 10s 测量窗，
+    /// 单路流停顿会被误判成本轮失败（系统代理下握手更慢，更容易触发）。
+    static func transferSessionConfiguration(
+        from base: URLSessionConfiguration,
+        transferDuration: Duration
+    ) -> URLSessionConfiguration {
+        let seconds = SpeedTestMath.seconds(transferDuration)
+        base.timeoutIntervalForRequest = max(base.timeoutIntervalForRequest, seconds + 3)
+        base.timeoutIntervalForResource = max(base.timeoutIntervalForResource, seconds + 5)
+        return base
+    }
+
     private static func cacheBusted(_ url: URL) -> URL {
         url.appending(queryItems: [URLQueryItem(name: "r", value: UUID().uuidString)])
     }
@@ -290,7 +318,11 @@ nonisolated struct SpeedTestEngine: Sendable {
         let deadline = start.advanced(by: configuration.transferDuration)
         let measurementStart = start.advanced(by: configuration.warmupDuration)
         let transfer = SpeedTestTransfer(direction: direction, measurementStart: measurementStart, deadline: deadline)
-        let session = URLSession(configuration: makeSessionConfiguration(), delegate: transfer, delegateQueue: nil)
+        let sessionConfiguration = Self.transferSessionConfiguration(
+            from: makeSessionConfiguration(),
+            transferDuration: configuration.transferDuration
+        )
+        let session = URLSession(configuration: sessionConfiguration, delegate: transfer, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
 
         // 只有整段落在预热之后的窗口才参与最终结果。
@@ -299,6 +331,7 @@ nonisolated struct SpeedTestEngine: Sendable {
             for _ in 0..<(direction == .download ? 4 : 3) {
                 group.addTask {
                     var uploadSize = 16 * 1024
+                    var retriesRemaining = 1
                     while clock.now < deadline {
                         try Task.checkCancellation()
                         let requestStart = clock.now
@@ -315,9 +348,19 @@ nonisolated struct SpeedTestEngine: Sendable {
                                     elapsed: SpeedTestMath.seconds(requestStart.duration(to: clock.now))
                                 )
                             }
+                            retriesRemaining = 1
                         } catch {
-                            // 到期主动中止尾部请求是正常结束；HTTP/传输错误仍必须使本轮失败。
+                            // 到期主动中止尾部请求是正常结束。
                             if clock.now >= deadline, let error = error as? URLError, error.code == .cancelled { return [] }
+                            // 单路瞬时网络错误（非 HTTP 拒绝）原地重试一次；仍失败才让本轮失败。
+                            if retriesRemaining > 0, Self.isRetryableTransferError(error), clock.now < deadline {
+                                retriesRemaining -= 1
+                                if direction == .upload {
+                                    uploadSize = max(16 * 1024, uploadSize / 2)
+                                }
+                                try? await clock.sleep(for: .milliseconds(100))
+                                continue
+                            }
                             throw error
                         }
                     }

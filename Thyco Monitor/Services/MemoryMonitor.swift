@@ -32,16 +32,18 @@ struct MemorySnapshot {
     let compressedDisplay: String
     let pressureLevel: MemoryPressureLevel
 
-    nonisolated static let unavailable = MemorySnapshot(
-        physicalDisplay: "—",
-        usedDisplay: "—",
-        cachedDisplay: "—",
-        swapDisplay: "—",
-        appDisplay: "—",
-        wiredDisplay: "—",
-        compressedDisplay: "—",
-        pressureLevel: .normal
-    )
+    nonisolated static func unavailable(pressureLevel: MemoryPressureLevel) -> MemorySnapshot {
+        MemorySnapshot(
+            physicalDisplay: "—",
+            usedDisplay: "—",
+            cachedDisplay: "—",
+            swapDisplay: "—",
+            appDisplay: "—",
+            wiredDisplay: "—",
+            compressedDisplay: "—",
+            pressureLevel: pressureLevel
+        )
+    }
 }
 
 /// `vm_statistics64` 中参与展示的页计数，单独抽出便于对计算口径做穷举/属性验证。
@@ -79,7 +81,8 @@ enum MemoryMonitor {
 
     nonisolated static func snapshot() -> MemorySnapshot {
         guard let stats = vmStatistics64() else {
-            return .unavailable
+            // 页统计读取失败时数值显示占位符，但内存压力是独立 sysctl，仍应展示真实压力灯。
+            return .unavailable(pressureLevel: .current())
         }
 
         let counts = MemoryPageCounts(
