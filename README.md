@@ -1,6 +1,11 @@
 # Thyco Monitor
 
-[English](#english) | [简体中文](#简体中文)
+[![Downloads](https://img.shields.io/github/downloads/HYC6113/Thyco_Monitor/total?style=flat-square&labelColor=28272a&color=7b3aed)](https://github.com/HYC6113/Thyco_Monitor/releases)
+[![Stars](https://img.shields.io/github/stars/HYC6113/Thyco_Monitor?style=flat-square&labelColor=28272a&color=7b3aed)](https://github.com/HYC6113/Thyco_Monitor/stargazers)
+[![Release](https://img.shields.io/github/v/release/HYC6113/Thyco_Monitor?style=flat-square&labelColor=28272a&color=7b3aed)](https://github.com/HYC6113/Thyco_Monitor/releases/latest)
+[![License](https://img.shields.io/github/license/HYC6113/Thyco_Monitor?style=flat-square&labelColor=28272a&color=7b3aed)](https://github.com/HYC6113/Thyco_Monitor/blob/main/LICENSE)
+
+[English](#english) | [Deutsch](#deutsch) | [简体中文](#简体中文)
 
 ---
 
@@ -66,6 +71,71 @@ Contributions, issues, and feature requests are welcome! Feel free to check the 
 ### 📄 License
 
 This project is licensed under the MIT License. See the [LICENSE](LICENSE) file for details.
+
+---
+
+<span id="deutsch"></span>
+## Deutsch
+
+Thyco Monitor ist ein leichtgewichtiger Systemmonitor und ein Werkzeug-Panel, das speziell für macOS entwickelt wurde. Es sitzt in deiner Menüleiste und bietet ein rahmenloses, schwebendes Panel, mit dem du jederzeit den Systemstatus im Blick behalten und schnelle Aktionen ausführen kannst.
+
+### 🌟 Hauptfunktionen
+
+#### 📊 Systemüberwachung
+- **CPU & Thermik**: Echtzeitanzeige von CPU-Temperatur, CPU-Auslastung und Lüfterdrehzahl (U/min).
+- **Netzwerkstatus**: Zeigt den Wi-Fi-Verbindungsstatus sowie die aktuellen Upload- und Download-Geschwindigkeiten des Netzwerks an.
+- **Speicher**: Übersichtliche Anzeige von freiem, belegtem und insgesamt verfügbarem Speicherplatz, mit Schnellstart für dein bevorzugtes Reinigungsprogramm (z. B. CleanMyMac).
+- **Arbeitsspeicher**: Bietet eine Übersicht und eine detaillierte Aufschlüsselung des Arbeitsspeichers (App Memory, Wired, Compressed usw.) samt **Speicherdruck-Anzeige** (Grün/Gelb/Rot, wie in der Aktivitätsanzeige) in der unteren rechten Ecke der Speicherkarte.
+- **Batterieinformationen**: Zeigt den aktuellen Ladestand in Prozent, den Ladezustand und die Ladeleistung in Watt.
+
+#### 🛠️ Schnellwerkzeuge
+- **Schreibtisch ausblenden**: Blendet alle Schreibtischsymbole und -dateien mit einem Klick aus, damit dein Schreibtisch für Screenshots oder Bildschirmaufnahmen sauber bleibt.
+- **Reinigungsmodus**: Schaltet in einen bildschirmfüllenden Schwarzmodus und sperrt die Tastatureingabe, sodass du Bildschirm und Tastatur bequem reinigen kannst.
+- **Audiosteuerung**: Schneller Wechsel von Audio-Ausgabe- und -Eingabegeräten, Anpassung von Lautstärke und Balance zwischen linkem und rechtem Kanal.
+- **Type-Racing-Spiel**: Ein integriertes Mini-Tippspiel zum Entspannen und Testen der Tippgeschwindigkeit in der Freizeit.
+- **Netzwerk-Geschwindigkeitstest**: Misst Download- und Upload-Geschwindigkeit sowie Latenz mit einem Klick, wählt automatisch einen Server aus dem öffentlichen Ookla-Verzeichnis und zeigt den Standort der aktuellen öffentlichen IP an.
+
+#### 🎨 Oberfläche & Bedienung
+- **Schwebendes Panel**: Rahmenloses Design mit Milchglas-Hintergrund (Vibrancy), das sich nahtlos in die macOS-Ästhetik einfügt.
+- **Erscheinungsbild**: Unterstützt das manuelle Umschalten zwischen Dunkel- und Hellmodus; beim ersten Start wird standardmäßig das Erscheinungsbild des Systems übernommen.
+- **Mehrsprachigkeit**: Integrierte Lokalisierung (unterstützt Englisch und vereinfachtes Chinesisch).
+- **Start beim Anmelden**: Startet bei der Anmeldung automatisch – lässt sich einfach aktivieren oder deaktivieren, damit das Panel dauerhaft in der Menüleiste verfügbar ist.
+
+#### 💡 Easter Eggs & Profi-Tricks
+- **Schnell stummschalten**: Klicke auf die **Prozentzahl** über dem Lautstärkeregler, um die Lautstärke auf 0 zu setzen (stumm); ein erneuter Klick stellt die vorherige Lautstärke wieder her.
+- **Balance schnell zentrieren**: Doppelklicke beim Anpassen der Audiobalance auf die Beschriftung **"L"** oder **"R"** auf einer Seite des Reglers, um die Kanalbalance sofort wieder auf die Mitte zurückzusetzen.
+- **Lokale Daten zurücksetzen**: Dreifachklick auf **"MADE BY HYC"** in der unteren rechten Ecke des Panels löscht die gespeicherten Einstellungen und den Speedtest-Verlauf. Die Bestleistung im Type-Racing-Spiel wird separat über das Besensymbol im Spielpanel gelöscht.
+
+### 🚀 Erste Schritte
+
+1. Klone dieses Repository lokal:
+   ```bash
+   git clone https://github.com/HYC6113/Thyco_Monitor.git
+   ```
+2. Öffne `Thyco Monitor.xcodeproj` in Xcode.
+3. Wähle deinen Mac als Ziel (My Mac).
+4. Klicke auf **Run** (`Cmd + R`), um zu bauen und zu starten.
+5. Nach dem Start siehst du ein Symbol in Form einer Vision Pro in der Menüleiste oben. Klicke darauf, um das Monitor-Panel zu öffnen.
+
+### 🛡️ Sicherheit & Datenschutz
+
+Thyco Monitor verpflichtet sich dem Schutz der Privatsphäre seiner Nutzer und der Systemsicherheit:
+- **Lokale Überwachung als Standard**: Die Systemüberwachung erfolgt lokal. Die optionale Geschwindigkeitsmessung sendet Messverkehr an den ausgewählten Ookla-Server, und das Speedtest-Panel fragt Cloudflare `/meta` und ipwho.is parallel ab, um den Standort der öffentlichen IP (einschließlich Zeitzone) zu ermitteln; ip.sb wird nur konsultiert, wenn Felder noch fehlen, und bei IPs aus dem chinesischen Festland wird zusätzlich pconline.com.cn für chinesische Städte- und Betreibernamen abgefragt. Es werden keine Geräteinformationen hochgeladen.
+- **Nur lesende Überwachung**: Die meisten Funktionen lesen ausschließlich Systemzustände (wie SMC-Sensoren, Netzwerkschnittstellen, Speicherplatz usw.).
+- **Sichere Vorgänge**: Funktionen wie „Schreibtisch ausblenden“ ändern lediglich die Finder-Einstellung `CreateDesktop` und löschen oder verschieben keine deiner Dateien.
+
+### ⚙️ Voraussetzungen
+
+- macOS 14.0 oder neuer
+- Xcode 26.0 oder neuer (zum Bauen aus dem Quellcode; das Projekt nutzt die standardmäßige MainActor-Isolation)
+
+### 🤝 Mitwirken
+
+Beiträge, Issues und Funktionswünsche sind willkommen! Schau gern auf der Issues-Seite vorbei oder reiche einen Pull Request ein.
+
+### 📄 Lizenz
+
+Dieses Projekt steht unter der MIT-Lizenz. Weitere Details findest du in der Datei [LICENSE](LICENSE).
 
 ---
 
