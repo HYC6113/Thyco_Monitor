@@ -1,3 +1,5 @@
+<div align="center">
+
 # Thyco Monitor
 
 [![Downloads](https://img.shields.io/github/downloads/HYC6113/Thyco_Monitor/total?style=flat-square&labelColor=28272a&color=7b3aed)](https://github.com/HYC6113/Thyco_Monitor/releases)
@@ -6,6 +8,8 @@
 [![License](https://img.shields.io/github/license/HYC6113/Thyco_Monitor?style=flat-square&labelColor=28272a&color=7b3aed)](https://github.com/HYC6113/Thyco_Monitor/blob/main/LICENSE)
 
 [English](#english) | [Deutsch](#deutsch) | [简体中文](#简体中文)
+
+</div>
 
 ---
 
