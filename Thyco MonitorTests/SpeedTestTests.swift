@@ -4,6 +4,17 @@ import Testing
 
 @Suite(.serialized)
 struct SpeedTestTests {
+    @MainActor
+    @Test func liveSpeedReadingKeepsZeroAndBothUnits() {
+        for speed in [0.0, 0.08, 7.999, 8, 80, 800, 1_000] {
+            let reading = SpeedTestReading(megabits: speed)
+            let expected = SpeedTestMath.formatByteRate(megabits: speed)
+            #expect(reading.rate.value == expected.value)
+            #expect(reading.rate.unit == expected.unit)
+            #expect(reading.fraction == SpeedTestMath.gaugeFraction(megabits: speed))
+        }
+    }
+
     @Test func medianLatencyKeepsJitterInSamplingOrder() throws {
         let stats = try #require(SpeedTestMath.pingAndJitter(samples: [20, 80, 90, 100, 110, 120]))
         #expect(stats.ping == 95)
@@ -178,8 +189,9 @@ struct SpeedTestTests {
         defer { session.invalidateAndCancel() }
         let selected = try await SpeedTestEngine().fastestByTrial([trialServer("fast"), trialServer("slow")], session: session)
         #expect(selected.name == "fast")
+        try await TrialURLProtocol.traffic.verifyStopped()
+        #expect(TrialURLProtocol.traffic.startedPaths == ["fast", "slow"])
         #expect(TrialURLProtocol.traffic.maximumConcurrent == 1)
-        #expect(TrialURLProtocol.traffic.activeCount == 0)
     }
 
     @Test func cancellingTrialDoesNotStartNextCandidate() async throws {
@@ -196,9 +208,9 @@ struct SpeedTestTests {
         let cancelled = clock.now
         task.cancel()
         await #expect(throws: CancellationError.self) { try await task.value }
+        try await TrialURLProtocol.traffic.verifyStopped()
         #expect(cancelled.duration(to: clock.now) < .seconds(1))
         #expect(TrialURLProtocol.traffic.startedPaths == ["fast"])
-        #expect(TrialURLProtocol.traffic.activeCount == 0)
     }
 
     @Test func historyDoesNotExcludeServersAfterExitChanges() throws {
@@ -420,13 +432,38 @@ struct SpeedTestTests {
         #expect(model.info?.ip == "198.51.100.1")
     }
 
-    @Test func prefetchedCandidatesOnlyServeTheSameFreshRoute() {
-        let servers = [trialServer("a")]
-        let fresh = SpeedTestCandidates(servers: servers, usesProxyRoute: true, fetchedAt: .now)
-        #expect(fresh.isUsable(forProxyRoute: true))
-        #expect(!fresh.isUsable(forProxyRoute: false))
-        let stale = SpeedTestCandidates(servers: servers, usesProxyRoute: true, fetchedAt: .now.advanced(by: .seconds(-121)))
-        #expect(!stale.isUsable(forProxyRoute: true))
+    @Test func prefetchedCandidatesOnlyServeTheSameFreshRoute() throws {
+        // 固定时钟，允许验证刚好过期和差一纳秒的情况，不依赖测试进程的调度。
+        let fetched = ContinuousClock.now
+        let limit = Duration.seconds(120)
+        for age in [Duration.zero, limit - .nanoseconds(1), limit, limit + .nanoseconds(1)] {
+            for count in [0, 1, 8, 20] {
+                let servers = (0..<count).map { trialServer(String($0)) }
+                for saved in [true, false] {
+                    let cache = SpeedTestCandidates(servers: servers, usesProxyRoute: saved, fetchedAt: fetched)
+                    for route in [true, false] {
+                        let usable = cache.isUsable(forProxyRoute: route, at: fetched.advanced(by: age))
+                        try #require(usable == (count > 0 && age < limit && saved == route),
+                                     "age=\(age) count=\(count) saved=\(saved) route=\(route)")
+                    }
+                }
+            }
+        }
+    }
+
+    @MainActor
+    @Test func hongKongSearchTimeoutReachesCallerInsteadOfCachingEmptyList() async {
+        let engine = SpeedTestEngine(makeSessionConfiguration: {
+            let configuration = SpeedTestEngine.directSessionConfiguration()
+            configuration.protocolClasses = [DirectoryTimeoutProtocol.self]
+            return configuration
+        })
+        do {
+            _ = try await engine.fetchCandidates()
+            Issue.record("香港目录请求超时不应生成可复用的候选列表")
+        } catch {
+            #expect((error as? URLError)?.code == .timedOut)
+        }
     }
 
     @MainActor
@@ -452,6 +489,24 @@ struct SpeedTestTests {
             makeSessionConfiguration: { testSessionConfiguration() }
         )
     }
+}
+
+private final class DirectoryTimeoutProtocol: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard request.url == OoklaServerDirectory.nearestURL else {
+            client?.urlProtocol(self, didFailWithError: URLError(.timedOut))
+            return
+        }
+        let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data("[]".utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
 }
 
 private func ooklaRecord(name: String, cc: String, host: String) -> OoklaServerRecord {
@@ -524,8 +579,22 @@ private final class TrialTraffic: @unchecked Sendable {
     var activeCount: Int { lock.withLock { active.count } }
     var startedPaths: [String] { lock.withLock { paths } }
 
+    /// URLSession 的任务完成和自定义协议的 stopLoading 在不同队列交付。
+    /// 等待协议实际注销，仍在会话失效前核对每个请求都已停止。
+    func verifyStopped() async throws {
+        let deadline = ContinuousClock.now.advanced(by: .milliseconds(200))
+        while activeCount > 0, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        #expect(activeCount == 0)
+    }
+
     func reset() {
-        lock.withLock { active = []; maximum = 0; paths = [] }
+        lock.withLock {
+            active.removeAll()
+            maximum = 0
+            paths.removeAll()
+        }
     }
 
     func start(_ id: UUID, path: String) {

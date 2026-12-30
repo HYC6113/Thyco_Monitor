@@ -1,148 +1,157 @@
 import Foundation
 import IOKit
 
+/// 一次打开的连接拥有自己的 Mach 端口，最后一个引用释放时恰好关闭一次。
+nonisolated protocol SMCConnection: AnyObject, Sendable {
+    func call(input: inout SMCKeyData, output: inout SMCKeyData) -> Bool
+}
+
+private nonisolated final class AppleSMCConnection: SMCConnection {
+    private let port: io_connect_t
+
+    init?() {
+        let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSMC"))
+        guard service != 0 else { return nil }
+        defer { IOObjectRelease(service) }
+        var opened: io_connect_t = 0
+        guard IOServiceOpen(service, mach_task_self_, 0, &opened) == KERN_SUCCESS else { return nil }
+        port = opened
+    }
+
+    deinit { IOServiceClose(port) }
+
+    func call(input: inout SMCKeyData, output: inout SMCKeyData) -> Bool {
+        let size = MemoryLayout<SMCKeyData>.stride
+        var received = size
+        return IOConnectCallStructMethod(port, 2, &input, size, &output, &received) == KERN_SUCCESS
+            && received >= MemoryLayout<SMCKeyData>.size
+    }
+}
+
 /// SMC 读取服务（参考 macstate / iStat Menus 同类实现：AppleSMC + 数据类型解析）
 nonisolated final class SMCService: @unchecked Sendable {
-    nonisolated static let shared = SMCService()
+    static let shared = SMCService { AppleSMCConnection() }
 
     /// Intel 与 Apple Silicon 的 CPU 温度键，按优先级依次探测
-    nonisolated private static let temperatureKeys = ["TC0P", "TC0D", "TC0E", "TC0F", "Tp09", "Tp0T", "Tp01", "Tp05"]
+    private static let temperatureKeys = ["TC0P", "TC0D", "TC0E", "TC0F", "Tp09", "Tp0T", "Tp01", "Tp05"]
 
     private let lock = NSLock()
-    private let kernelIndex: UInt32 = 2
-    nonisolated(unsafe) private var connection: io_connect_t = 0
-    nonisolated(unsafe) private var validTemperatureKey: String?
-    nonisolated(unsafe) private var cachedFanCount: Int?
+    private let open: @Sendable () -> (any SMCConnection)?
+    private var connection: (any SMCConnection)?
+    private var validTemperatureKey: String?
+    private var cachedFanCount: Int?
 
-    private init() {
-        openConnection()
+    // 同一连接只缓存传感器格式。读数始终实时获取，读取失败则重新探测该键。
+    private var formats: [UInt32: SMCKeyDataKeyInfo] = [:]
+
+    init(open: @escaping @Sendable () -> (any SMCConnection)?) {
+        self.open = open
     }
 
-    deinit {
-        closeConnection()
-    }
-
-    nonisolated func cpuTemperatureCelsius() -> Double? {
-        lock.lock()
-        defer { lock.unlock() }
-
-        if let key = validTemperatureKey, let value = plausibleTemperature(forKey: key) {
-            return value
+    /// 每项采样最多打开一次连接。失败后交给下一项采样重试，避免对每个候选键分别重连。
+    private func withConnection<T>(_ sample: () -> T?) -> T? {
+        lock.withLock {
+            if connection == nil { connection = open() }
+            guard connection != nil else { return nil }
+            return sample()
         }
+    }
 
-        for key in Self.temperatureKeys {
-            if let value = plausibleTemperature(forKey: key) {
-                validTemperatureKey = key
-                return value
+    func cpuTemperatureCelsius() -> Double? {
+        withConnection {
+            if let key = validTemperatureKey, let value = plausibleTemperature(forKey: key) { return value }
+            for key in Self.temperatureKeys where key != validTemperatureKey {
+                if let value = plausibleTemperature(forKey: key) {
+                    validTemperatureKey = key
+                    return value
+                }
             }
+            return nil
         }
-        return nil
     }
 
-    nonisolated func primaryFanRPM() -> Int? {
-        lock.lock()
-        defer { lock.unlock() }
-
-        let count = fanCount()
-        guard count > 0 else { return nil }
-
-        var maxRPM: Double = 0
-        for index in 0..<count {
-            if let rpm = readNumericValue(forKey: "F\(index)Ac"), rpm > maxRPM {
-                maxRPM = rpm
+    func primaryFanRPM() -> Int? {
+        withConnection {
+            var maxRPM: Int?
+            for index in 0..<fanCount() {
+                if let value = readNumericValue(forKey: "F\(index)Ac"),
+                   let rpm = Int(exactly: value.rounded()), rpm >= 0 {
+                    maxRPM = max(maxRPM ?? 0, rpm)
+                }
             }
+            return maxRPM
         }
-        return maxRPM > 0 ? Int(maxRPM.rounded()) : 0
     }
 
-    nonisolated func dcInPower() -> Double? {
-        lock.lock()
-        defer { lock.unlock() }
-
-        if let pdtr = readNumericValue(forKey: "PDTR"), pdtr > 0 {
-            return pdtr
+    func dcInPower() -> Double? {
+        withConnection {
+            if let pdtr = readNumericValue(forKey: "PDTR"), pdtr > 0 { return pdtr }
+            if let v = readNumericValue(forKey: "VD0R"), let i = readNumericValue(forKey: "ID0R"), v > 0, i > 0 {
+                return v * i
+            }
+            return nil
         }
-        if let v = readNumericValue(forKey: "VD0R"), let i = readNumericValue(forKey: "ID0R"), v > 0, i > 0 {
-            return v * i
-        }
-        return nil
     }
 
-    nonisolated private func plausibleTemperature(forKey key: String) -> Double? {
+    private func plausibleTemperature(forKey key: String) -> Double? {
         guard let value = readNumericValue(forKey: key), value > 0, value < 150 else { return nil }
         return value
     }
 
-    nonisolated private func fanCount() -> Int {
+    private func fanCount() -> Int {
         if let cached = cachedFanCount { return cached }
         // 只缓存成功读取的 FNum；读取失败时下次采样继续重试。
-        guard let value = readNumericValue(forKey: "FNum") else { return 0 }
-        let count = Int(value)
+        // F0Ac...F9Ac 使用一位十进制编号，超过部分无法编码成四字节键。
+        guard let value = readNumericValue(forKey: "FNum"), let reported = UInt8(exactly: value) else { return 0 }
+        let count = min(10, Int(reported))
         cachedFanCount = count
         return count
     }
 
-    nonisolated private func openConnection() {
-        lock.lock()
-        defer { lock.unlock() }
-        openConnectionLocked()
-    }
-
-    /// 调用方持有 lock。首次打开失败后由后续读取重试，不把一次性失败固化到进程结束。
-    nonisolated private func openConnectionLocked() {
-        guard connection == 0 else { return }
-
-        let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSMC"))
-        guard service != 0 else { return }
-        defer { IOObjectRelease(service) }
-
-        var openedConnection: io_connect_t = 0
-        guard IOServiceOpen(service, mach_task_self_, 0, &openedConnection) == KERN_SUCCESS else { return }
-        connection = openedConnection
-    }
-
-    nonisolated private func closeConnection() {
-        lock.lock()
-        defer { lock.unlock() }
-
-        guard connection != 0 else { return }
-        IOServiceClose(connection)
-        connection = 0
-    }
-
-    /// 调用方持有 lock，SMC 连接与传感器缓存使用同一个同步边界。
-    nonisolated private func readNumericValue(forKey key: String) -> Double? {
-        if connection == 0 {
-            openConnectionLocked()
-        }
-        guard connection != 0, let encodedKey = encodeSMCKey(key) else { return nil }
+    private func readNumericValue(forKey key: String) -> Double? {
+        guard connection != nil, let encodedKey = encodeSMCKey(key) else { return nil }
 
         var input = SMCKeyData()
         var output = SMCKeyData()
 
         input.key = encodedKey
-        input.data8 = SMCCommand.readKeyInfo.rawValue
-        guard callSMC(input: &input, output: &output) else { return nil }
-
-        let keyInfo = output.keyInfo
-        guard keyInfo.dataSize > 0, keyInfo.dataSize <= 32 else { return nil }
+        let keyInfo: SMCKeyDataKeyInfo
+        if let cached = formats[encodedKey] {
+            keyInfo = cached
+        } else {
+            input.data8 = SMCCommand.readKeyInfo.rawValue
+            guard callSMC(input: &input, output: &output), (1...32).contains(output.keyInfo.dataSize) else {
+                return nil
+            }
+            keyInfo = output.keyInfo
+            formats[encodedKey] = keyInfo
+        }
 
         input.keyInfo.dataSize = keyInfo.dataSize
         input.data8 = SMCCommand.readBytes.rawValue
-        guard callSMC(input: &input, output: &output) else { return nil }
+        guard callSMC(input: &input, output: &output) else {
+            formats[encodedKey] = nil
+            return nil
+        }
 
         return withUnsafeBytes(of: output.bytes) { bytes in
             parseNumericValue(bytes: bytes, count: Int(keyInfo.dataSize), dataType: keyInfo.dataType)
         }
     }
 
-    nonisolated private func callSMC(input: inout SMCKeyData, output: inout SMCKeyData) -> Bool {
-        let inputSize = MemoryLayout<SMCKeyData>.stride
-        var outputSize = MemoryLayout<SMCKeyData>.stride
-        return IOConnectCallStructMethod(connection, kernelIndex, &input, inputSize, &output, &outputSize) == KERN_SUCCESS
+    private func callSMC(input: inout SMCKeyData, output: inout SMCKeyData) -> Bool {
+        // 传输失败使整条连接失效。单个键不存在只影响该键，其他传感器继续使用现有连接。
+        guard connection?.call(input: &input, output: &output) == true else {
+            connection = nil
+            validTemperatureKey = nil
+            cachedFanCount = nil
+            formats.removeAll()
+            return false
+        }
+        return output.result == 0
     }
 
-    nonisolated private func parseNumericValue(
+    private func parseNumericValue(
         bytes: UnsafeRawBufferPointer,
         count: Int,
         dataType: UInt32
@@ -183,7 +192,7 @@ nonisolated final class SMCService: @unchecked Sendable {
         }
     }
 
-    nonisolated private func encodeSMCKey(_ key: String) -> UInt32? {
+    private func encodeSMCKey(_ key: String) -> UInt32? {
         guard key.utf8.count == 4 else { return nil }
         return key.utf8.reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
     }
@@ -206,8 +215,7 @@ private enum SMCDataType {
     static let si16: UInt32 = 0x7369_3136 // "si16"
 }
 
-private struct SMCKeyDataVers: Sendable {
-    nonisolated init() {}
+private nonisolated struct SMCKeyDataVers: Sendable {
     var major: CUnsignedChar = 0
     var minor: CUnsignedChar = 0
     var build: CUnsignedChar = 0
@@ -215,8 +223,7 @@ private struct SMCKeyDataVers: Sendable {
     var release: CUnsignedShort = 0
 }
 
-private struct SMCKeyDataPLimitData: Sendable {
-    nonisolated init() {}
+private nonisolated struct SMCKeyDataPLimitData: Sendable {
     var version: UInt16 = 0
     var length: UInt16 = 0
     var cpuPLimit: UInt32 = 0
@@ -224,18 +231,16 @@ private struct SMCKeyDataPLimitData: Sendable {
     var memPLimit: UInt32 = 0
 }
 
-private struct SMCKeyDataKeyInfo: Sendable {
-    nonisolated init() {}
+nonisolated struct SMCKeyDataKeyInfo: Sendable {
     var dataSize: IOByteCount32 = 0
     var dataType: UInt32 = 0
     var dataAttributes: UInt8 = 0
 }
 
-private struct SMCKeyData: Sendable {
-    nonisolated init() {}
+nonisolated struct SMCKeyData: Sendable {
     var key: UInt32 = 0
-    var vers: SMCKeyDataVers = SMCKeyDataVers()
-    var pLimitData: SMCKeyDataPLimitData = SMCKeyDataPLimitData()
+    private var vers: SMCKeyDataVers = SMCKeyDataVers()
+    private var pLimitData: SMCKeyDataPLimitData = SMCKeyDataPLimitData()
     var keyInfo: SMCKeyDataKeyInfo = SMCKeyDataKeyInfo()
     var padding: UInt16 = 0
     var result: UInt8 = 0

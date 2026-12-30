@@ -10,7 +10,7 @@ enum TypeRacingWindowLayout {
 
     static let typingHeight: CGFloat = 112
     static let outerPadding: CGFloat = 8
-    static let panelHeaderTopInset: CGFloat = 8
+    static let panelHeaderTopInset: CGFloat = 6
     static let panelHeaderHeight: CGFloat = 36
 
     static var contentHeight: CGFloat {

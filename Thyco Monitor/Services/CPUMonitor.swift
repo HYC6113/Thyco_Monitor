@@ -22,20 +22,10 @@ nonisolated struct CPUUsageSampler {
     }
 }
 
-enum CPUMonitor {
-    nonisolated(unsafe) private static var sampler = CPUUsageSampler()
-    nonisolated private static let lock = NSLock()
+nonisolated struct CPUMonitor {
+    private var sampler = CPUUsageSampler()
 
-    nonisolated static func resetBaseline() {
-        lock.lock()
-        defer { lock.unlock() }
-        sampler = CPUUsageSampler()
-    }
-
-    nonisolated static func snapshot() -> CPUSnapshot {
-        lock.lock()
-        defer { lock.unlock() }
-
+    mutating func snapshot() -> CPUSnapshot {
         guard let ticks = readLoadInfo()?.cpu_ticks else {
             sampler = CPUUsageSampler()
             return CPUSnapshot(usagePercent: 0)
@@ -43,7 +33,7 @@ enum CPUMonitor {
         return CPUSnapshot(usagePercent: sampler.sample(user: ticks.0, system: ticks.1, idle: ticks.2, nice: ticks.3))
     }
 
-    nonisolated private static func readLoadInfo() -> host_cpu_load_info? {
+    private func readLoadInfo() -> host_cpu_load_info? {
         var cpuInfo = host_cpu_load_info()
         var count = mach_msg_type_number_t(MemoryLayout<host_cpu_load_info>.size / MemoryLayout<integer_t>.size)
 

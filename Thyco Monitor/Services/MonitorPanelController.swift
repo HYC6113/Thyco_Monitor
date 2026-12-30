@@ -30,24 +30,21 @@ enum MonitorPanelPositioner {
 /// 主监控 NSPanel 的创建、显隐动画、定位与点外关闭。
 @MainActor
 final class MonitorPanelController {
-    // MARK: - 动画与配置常量（方便后期优化微调）
+    enum PresentationState: Equatable {
+        case hidden, presenting, visible
+        case dismissing(since: ContinuousClock.Instant)
 
-    private enum AnimationConfig {
-        static let duration: TimeInterval = 0.16
-        static let timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        /// 点外关闭和菜单栏开关可能来自同一次点击，50 毫秒内维持收起。
+        func shouldShowOnToggle(at now: ContinuousClock.Instant) -> Bool {
+            switch self {
+            case .hidden: true
+            case .presenting, .visible: false
+            case .dismissing(let start): start.duration(to: now) > .milliseconds(50)
+            }
+        }
     }
 
-    // MARK: - 生命周期状态机
-
-    private enum PresentationState: Equatable {
-        case hidden
-        case presenting
-        case visible
-        case dismissing
-    }
-
-    // MARK: - 依赖与属性
-
+    private let panelSize = NSSize(width: MonitorPanelLayout.panelWidth, height: MonitorPanelLayout.panelHeight)
     private let viewModel: SystemMonitorViewModel
     private let statusItemButton: () -> NSStatusBarButton?
 
@@ -59,8 +56,6 @@ final class MonitorPanelController {
     private var presentationState: PresentationState = .hidden
     /// 动画事务代次，用于识别并废弃已被打断的旧动画完成回调
     private var animationToken: UInt = 0
-    /// 最近一次开始收起的时刻。同一次点击里失活/点外逻辑可能先收起，状态栏开关不能立刻再展开。
-    private var dismissStartedAt: TimeInterval = 0
 
     init(
         viewModel: SystemMonitorViewModel,
@@ -71,12 +66,10 @@ final class MonitorPanelController {
         registerScreenProfileObserver()
     }
 
-    deinit {
-        MainActor.assumeIsolated {
-            self.removeClickOutsideMonitors()
-            if let screenParametersObserver = self.screenParametersObserver {
-                NotificationCenter.default.removeObserver(screenParametersObserver)
-            }
+    isolated deinit {
+        closeImmediately()
+        if let screenParametersObserver {
+            NotificationCenter.default.removeObserver(screenParametersObserver)
         }
     }
 
@@ -85,23 +78,8 @@ final class MonitorPanelController {
     func configure() {
         guard panel == nil else { return }
 
-        let panelSize = NSSize(
-            width: MonitorPanelLayout.panelWidth,
-            height: MonitorPanelLayout.panelHeight
-        )
-
-        let panel = FloatingPanel(
-            role: .monitor,
-            contentRect: NSRect(origin: .zero, size: panelSize)
-        )
-
-        let hostingController = NSHostingController(rootView: ContentView(viewModel: viewModel))
-        // 关键性能优化：设置 sizingOptions 为空，阻止 SwiftUI 每次数据刷新向父级发送 preferredContentSize 测量请求
-        hostingController.sizingOptions = []
-        hostingController.view.frame = NSRect(origin: .zero, size: panelSize)
-        hostingController.view.wantsLayer = true
-
-        panel.contentViewController = hostingController
+        let panel = FloatingPanel(role: .monitor, contentRect: NSRect(origin: .zero, size: panelSize))
+        panel.host(ContentView(viewModel: viewModel), size: panelSize, wantsLayer: true)
         self.panel = panel
     }
 
@@ -109,21 +87,10 @@ final class MonitorPanelController {
 
     func toggle() {
         guard panel != nil else { return }
-        switch presentationState {
-        case .hidden:
+        if presentationState.shouldShowOnToggle(at: .now) {
             show()
-        case .presenting:
-            // 正在展开过程中再次触发，直接反转为关闭
+        } else {
             close()
-        case .visible:
-            close()
-        case .dismissing:
-            // 同一次点击会先走到失活或点外关闭，再进入这里。那种情况要保持收起。
-            // 只有用户在收起动画过程中再次点击，才打断并重新展开。
-            let age = ProcessInfo.processInfo.systemUptime - dismissStartedAt
-            if age > 0.05 {
-                show()
-            }
         }
     }
 
@@ -132,11 +99,8 @@ final class MonitorPanelController {
         guard presentationState != .visible else { return }
         guard let origin = currentPanelOrigin() else { return }
 
-        animationToken &+= 1
-        let currentToken = animationToken
-
         // 仅在面板可见期间轮询系统指标，隐藏时彻底停掉以降低功耗
-        viewModel.willPresentPanel()
+        viewModel.dismissMenu()
         viewModel.startMonitoring()
 
         panel.setFrameOrigin(origin)
@@ -151,53 +115,36 @@ final class MonitorPanelController {
         presentationState = .presenting
         installClickOutsideMonitors()
 
-        // 依据当前实际透明度计算剩余动画时长，支持平滑打断动画
-        let targetAlpha: CGFloat = 1.0
-        let remainingDistance = Double(abs(targetAlpha - startAlpha))
-        let duration = max(0.04, AnimationConfig.duration * remainingDistance)
-
-        NSAnimationContext.runAnimationGroup({ context in
-            context.duration = duration
-            context.timingFunction = AnimationConfig.timingFunction
-            panel.animator().alphaValue = targetAlpha
-        }, completionHandler: { [weak self] in
-            MainActor.assumeIsolated {
-                guard let self, self.animationToken == currentToken else { return }
-                self.presentationState = .visible
-                self.panel?.alphaValue = targetAlpha
-                // 固化无边框窗口阴影缓存，避免后续每秒指标刷新时重复探测
-                self.panel?.invalidateShadow()
-            }
-        })
+        animate(panel, from: startAlpha, to: 1)
     }
 
     func close() {
-        guard let panel, panel.isVisible, presentationState != .hidden, presentationState != .dismissing else {
-            return
-        }
-
-        // 立即移除点外监视器，防止动画过渡期重复接收外部事件
+        guard let panel, panel.isVisible, presentationState == .visible || presentationState == .presenting else { return }
         removeClickOutsideMonitors()
+        presentationState = .dismissing(since: .now)
+        animate(panel, from: panel.alphaValue, to: 0)
+    }
 
+    /// 反向打断时仅播放剩余距离，过期的完成回调不能停掉新一轮监控。
+    private func animate(_ panel: FloatingPanel, from start: CGFloat, to target: CGFloat) {
         animationToken &+= 1
-        let currentToken = animationToken
-        presentationState = .dismissing
-        dismissStartedAt = ProcessInfo.processInfo.systemUptime
-
-        let startAlpha = panel.alphaValue
-        let remainingDistance = Double(startAlpha)
-        let duration = max(0.04, AnimationConfig.duration * remainingDistance)
-
-        NSAnimationContext.runAnimationGroup({ context in
-            context.duration = duration
-            context.timingFunction = AnimationConfig.timingFunction
-            panel.animator().alphaValue = 0
-        }, completionHandler: { [weak self] in
+        let token = animationToken
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = max(0.04, 0.16 * abs(target - start))
+            context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            panel.animator().alphaValue = target
+        } completionHandler: { [weak self] in
             MainActor.assumeIsolated {
-                guard let self, self.animationToken == currentToken else { return }
-                self.completeClose(panel: panel)
+                guard let self, self.animationToken == token else { return }
+                if case .dismissing = self.presentationState {
+                    self.completeClose(panel: panel)
+                } else {
+                    self.presentationState = .visible
+                    panel.alphaValue = target
+                    panel.invalidateShadow()
+                }
             }
-        })
+        }
     }
 
     /// 退出或终止时跳过动画，直接隐藏并停止轮询
@@ -222,11 +169,7 @@ final class MonitorPanelController {
     // MARK: - 坐标与屏幕环境
 
     private func currentPanelOrigin() -> NSPoint? {
-        let size = NSSize(
-            width: MonitorPanelLayout.panelWidth,
-            height: MonitorPanelLayout.panelHeight
-        )
-        return MonitorPanelPositioner.calculateOrigin(for: size, relativeTo: statusItemButton())
+        MonitorPanelPositioner.calculateOrigin(for: panelSize, relativeTo: statusItemButton())
     }
 
     private func registerScreenProfileObserver() {
@@ -262,7 +205,7 @@ final class MonitorPanelController {
 
         // 全局监视器：在其他应用程序中发生点击时触发
         globalEventMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
-            self?.handleGlobalMouseDown()
+            self?.handleOutsideClick(global: true)
         }
 
         // 本地监视器：在本应用程序内发生的点击和按键
@@ -281,7 +224,7 @@ final class MonitorPanelController {
                 if event.window === self.panel {
                     return event
                 }
-                self.handleLocalMouseDownOutsidePanel()
+                self.handleOutsideClick(global: false)
             default:
                 break
             }
@@ -289,24 +232,11 @@ final class MonitorPanelController {
         }
     }
 
-    private func handleGlobalMouseDown() {
-        guard let panel, panel.isVisible, presentationState != .hidden, presentationState != .dismissing else { return }
-
-        let mouseLocation = NSEvent.mouseLocation
-        if panel.frame.contains(mouseLocation) { return }
-        // 若点击在自身的状态栏图标上，放行给状态栏点击逻辑处理，不在此处重复关闭
-        if StatusItemGeometry.screenFrame(of: statusItemButton())?.contains(mouseLocation) == true { return }
-
-        close()
-    }
-
-    private func handleLocalMouseDownOutsidePanel() {
-        guard let panel, panel.isVisible, presentationState != .hidden, presentationState != .dismissing else { return }
-
-        let mouseLocation = NSEvent.mouseLocation
-        // 若点击在状态栏图标区域内，交给状态栏处理，避免重复竞争
-        if StatusItemGeometry.screenFrame(of: statusItemButton())?.contains(mouseLocation) == true { return }
-
+    private func handleOutsideClick(global: Bool) {
+        let location = NSEvent.mouseLocation
+        if global, panel?.frame.contains(location) == true { return }
+        // 菜单栏图标的点击交给开关逻辑，避免重复关闭。
+        if StatusItemGeometry.screenFrame(of: statusItemButton())?.contains(location) == true { return }
         close()
     }
 }

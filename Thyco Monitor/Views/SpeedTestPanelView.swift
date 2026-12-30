@@ -8,25 +8,23 @@ struct SpeedTestPanelView: View {
     let model: SpeedTestModel
     let onClose: () -> Void
 
-    @State private var isGaugeHovering = false
-    @State private var isCloseHovering = false
     @State private var isRefreshHovering = false
-    @State private var isClearHistoryHovering = false
     @State private var isIPAddressVisible = false
     @State private var isIPVisibilityHovering = false
 
     private var strings: MonitorStrings { MonitorStrings(language: language) }
     private var palette: MonitorPalette { .of(colorScheme) }
 
-    private static let headerCapsuleHeight: CGFloat = 20
-    private static let headerCapsuleStroke: CGFloat = 0.5
-
     var body: some View {
         ZStack(alignment: .topLeading) {
             panelChrome
 
             VStack(spacing: 0) {
-                header
+                CompanionHeader(
+                    style: .speedTest(palette), strings: strings, onClose: onClose, onClear: model.clearServerHistory
+                ) {
+                    identityHeader
+                }
                 HStack(alignment: .top, spacing: TypeRacingWindowLayout.outerPadding) {
                     SpeedTestSpeedCardView(
                         model: model,
@@ -60,101 +58,10 @@ struct SpeedTestPanelView: View {
         )
     }
 
-    // MARK: - 顶栏
-
-    private var header: some View {
-        HStack(alignment: .center, spacing: 8) {
-            escCloseCapsule
-            PanelWindowDragArea()
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            clearHistoryControl
-            identityHeader
-        }
-        .padding(.top, TypeRacingWindowLayout.panelHeaderTopInset)
-        .padding(.horizontal, 14)
-        .frame(height: TypeRacingWindowLayout.panelHeaderHeight, alignment: .top)
-        .frame(maxWidth: .infinity)
-    }
-
-    /// 与 Type Racing 左上角 ESC 胶囊同一尺寸，颜色跟测速面板走。
-    private var escCloseCapsule: some View {
-        let tint = palette.primaryText
-        return Button(action: onClose) {
-            Text(strings.cleanModeExitKey)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(tint.opacity(isCloseHovering ? 0.95 : 0.72))
-                .frame(height: Self.headerCapsuleHeight)
-                .padding(.horizontal, 8)
-                .background(
-                    Capsule(style: .continuous)
-                        .fill(tint.opacity(isCloseHovering ? 0.14 : 0.08))
-                )
-                .overlay(
-                    Capsule(style: .continuous)
-                        .strokeBorder(
-                            tint.opacity(isCloseHovering ? 0.45 : 0.28),
-                            lineWidth: Self.headerCapsuleStroke
-                        )
-                )
-        }
-        .buttonStyle(.plain)
-        .frame(height: Self.headerCapsuleHeight)
-        .contentShape(Capsule())
-        .onHover { isCloseHovering = $0 }
-        .accessibilityLabel(strings.speedTestClose)
-    }
-
-    /// 与 Type Racing 右上角清除胶囊同一形态：悬停时左侧浮出说明，颜色跟测速面板走。
-    private var clearHistoryControl: some View {
-        let tint = palette.primaryText
-        return HStack(spacing: 6) {
-            if isClearHistoryHovering {
-                Text(strings.speedTestClearServerHistory)
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(palette.secondaryText)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .transition(.opacity)
-            }
-            Button {
-                model.clearServerHistory()
-            } label: {
-                Image(systemName: CompanionPanelSymbols.clearData)
-                    .symbolRenderingMode(.hierarchical)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(
-                        tint.opacity(isClearHistoryHovering ? 0.95 : 0.72),
-                        tint.opacity(isClearHistoryHovering ? 0.55 : 0.42)
-                    )
-                    .imageScale(.medium)
-                    .frame(width: 28, height: Self.headerCapsuleHeight)
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(tint.opacity(isClearHistoryHovering ? 0.14 : 0.08))
-                    )
-                    .overlay(
-                        Capsule(style: .continuous)
-                            .strokeBorder(
-                                tint.opacity(isClearHistoryHovering ? 0.45 : 0.28),
-                                lineWidth: Self.headerCapsuleStroke
-                            )
-                    )
-            }
-            .buttonStyle(.plain)
-            .frame(height: Self.headerCapsuleHeight)
-            .contentShape(Capsule())
-            .accessibilityLabel(strings.speedTestClearServerHistory)
-        }
-        .animation(.easeOut(duration: 0.15), value: isClearHistoryHovering)
-        .onHover { isClearHistoryHovering = $0 }
-    }
-
-    // MARK: - 测速
-
     // MARK: - 网络身份
 
     private var identityCard: some View {
-        MonitorCard(colorScheme: colorScheme, cornerRadius: TypeRacingWindowLayout.speedTestCardCornerRadius) {
+        MonitorCard(colorScheme: colorScheme, cornerRadius: TypeRacingWindowLayout.speedTestCardCornerRadius, inset: 13) {
             identityBody
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -167,7 +74,7 @@ struct SpeedTestPanelView: View {
         } label: {
             HStack(spacing: 4) {
                 Text(strings.ipInfoTitle)
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: 11, weight: .medium))
                     .lineLimit(1)
                 Group {
                     if model.isRefreshingIdentity {
@@ -181,24 +88,11 @@ struct SpeedTestPanelView: View {
                 }
                 .frame(width: 12, height: 12)
             }
-            .foregroundStyle(tint.opacity(isRefreshHovering ? 0.95 : 0.72))
-            .frame(height: Self.headerCapsuleHeight)
-            .padding(.horizontal, 8)
-            .background(
-                Capsule(style: .continuous)
-                    .fill(tint.opacity(isRefreshHovering ? 0.14 : 0.08))
-            )
-            .overlay(
-                Capsule(style: .continuous)
-                    .strokeBorder(
-                        tint.opacity(isRefreshHovering ? 0.45 : 0.28),
-                        lineWidth: Self.headerCapsuleStroke
-                    )
-            )
+            .foregroundStyle(tint.opacity(isRefreshHovering ? 1 : 0.9))
+            .headerCapsule(tint: tint, hovering: isRefreshHovering)
         }
         .buttonStyle(.plain)
         .disabled(model.isRefreshingIdentity)
-        .frame(height: Self.headerCapsuleHeight)
         .contentShape(Capsule())
         .onHover { isRefreshHovering = $0 }
         .accessibilityLabel(strings.ipRefresh)
@@ -209,8 +103,8 @@ struct SpeedTestPanelView: View {
         if let info = model.info {
             let rows = infoRows(info)
             VStack(spacing: 0) {
-                ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
-                    identityRow(row, showsDivider: index < rows.count - 1)
+                ForEach(rows.indices, id: \.self) { index in
+                    identityRow(rows[index], showsDivider: index < rows.count - 1)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -224,7 +118,7 @@ struct SpeedTestPanelView: View {
                     model.loadIdentity()
                 }
                 .buttonStyle(.plain)
-                .font(.system(size: 11, weight: .semibold))
+                .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(palette.accent)
                 Spacer(minLength: 0)
             }
@@ -246,15 +140,14 @@ struct SpeedTestPanelView: View {
     private func identityRow(_ row: IdentityRow, showsDivider: Bool) -> some View {
         HStack(alignment: .center, spacing: 6) {
             Text(row.label)
-                .font(.system(size: 10, weight: .medium))
+                .font(MonitorTheme.captionFont)
                 .foregroundStyle(palette.secondaryText)
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
                 .frame(width: 48, alignment: .leading)
             Text(row.value)
-                .font(.system(size: 11, weight: .semibold))
+                .font(MonitorTheme.controlFont.monospacedDigit())
                 .foregroundStyle(palette.primaryText)
-                .monospacedDigit()
                 .multilineTextAlignment(.trailing)
                 .lineLimit(2)
                 .minimumScaleFactor(0.65)
@@ -277,9 +170,7 @@ struct SpeedTestPanelView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .overlay(alignment: .bottom) {
             if showsDivider {
-                Rectangle()
-                    .fill(palette.cardBorder)
-                    .frame(height: 0.5)
+                CardDivider(color: palette.separator)
             }
         }
     }
@@ -291,7 +182,7 @@ struct SpeedTestPanelView: View {
             IdentityRow(
                 label: strings.ipAddressLabel,
                 value: ipAddressText(info.ip),
-                canReveal: !display(info.ip).isEmpty && display(info.ip) != "—"
+                canReveal: display(info.ip) != "—"
             ),
             IdentityRow(label: strings.ipCountryLabel, value: countryText(info)),
             IdentityRow(label: strings.ipLocationLabel, value: locationText(info)),
@@ -392,22 +283,14 @@ private struct SpeedTestSpeedCardView: View {
 
     private var palette: MonitorPalette { .of(colorScheme) }
 
-    private var downloadColor: Color {
-        palette.batteryCharging
-    }
-
-    private var uploadColor: Color {
-        colorScheme == .dark ? Color(hex: 0xBF5AF2) : Color(hex: 0xAF52DE)
-    }
-
     var body: some View {
-        MonitorCard(colorScheme: colorScheme, cornerRadius: TypeRacingWindowLayout.speedTestCardCornerRadius) {
+        MonitorCard(colorScheme: colorScheme, cornerRadius: TypeRacingWindowLayout.speedTestCardCornerRadius, inset: 13) {
             VStack(spacing: 0) {
                 gauge
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .offset(y: 8)
                 statsRow
-                    .padding(.top, 4)
+                    .padding(.vertical, 2)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -419,7 +302,7 @@ private struct SpeedTestSpeedCardView: View {
             let diameter = max(layout - 8, 0)
             ZStack {
                 gaugeArc(diameter: diameter)
-                gaugeScale(diameter: diameter)
+                GaugeScale(diameter: diameter, color: palette.secondaryText)
                 gaugeButton(diameter: diameter)
             }
             .frame(width: layout, height: layout)
@@ -434,6 +317,8 @@ private struct SpeedTestSpeedCardView: View {
         let extent: CGFloat
     }
 
+    // 用同一套等宽数字字形绘制、测量刻度，避免三位数的外缘贴住弧线。
+    private static let markFont = NSFont.monospacedDigitSystemFont(ofSize: 8.5, weight: .medium)
     private static let anchorExtent: CGFloat = markRadialExtent("0", degrees: arcStart * 360 + 90)
 
     private static let scaleItems: [GaugeMarkItem] = {
@@ -455,54 +340,49 @@ private struct SpeedTestSpeedCardView: View {
 
     /// 刻度数字放在进度弧内侧，文字保持正放。0 在左下起点，100 在右下终点。
     /// 以「0」的外缘为基准，较宽的数字往圆心收，避免右侧「100」贴到弧上。
-    private func gaugeScale(diameter: CGFloat) -> some View {
-        let anchorRadius = diameter / 2 - Self.arcLineWidth / 2 - 8
-        let outerRadius = anchorRadius + Self.anchorExtent
-        return ZStack {
-            ForEach(Array(Self.scaleItems.enumerated()), id: \.offset) { _, item in
-                let radius = outerRadius - item.extent
-                Text(item.text)
-                    .font(.system(size: 8, weight: .semibold, design: .rounded))
-                    .foregroundStyle(palette.secondaryText)
-                    .monospacedDigit()
-                    .fixedSize()
-                    .offset(x: item.cosRad * radius, y: item.sinRad * radius)
+    private struct GaugeScale: View {
+        let diameter: CGFloat
+        let color: Color
+
+        var body: some View {
+            let anchorRadius = diameter / 2 - arcLineWidth / 2 - 8
+            let outerRadius = anchorRadius + anchorExtent
+            ZStack {
+                ForEach(scaleItems, id: \.text) { item in
+                    let radius = outerRadius - item.extent
+                    Text(item.text)
+                        .font(Font(markFont))
+                        .foregroundStyle(color)
+                        .fixedSize()
+                        .offset(x: item.cosRad * radius, y: item.sinRad * radius)
+                }
             }
+            .frame(width: diameter, height: diameter)
+            .accessibilityHidden(true)
+            .allowsHitTesting(false)
         }
-        .frame(width: diameter, height: diameter)
-        .accessibilityHidden(true)
-        .allowsHitTesting(false)
     }
 
     /// 文字外接矩形沿半径朝外伸出的距离。宽数字在左右两侧会伸得更远。
     private static func markRadialExtent(_ text: String, degrees: Double) -> CGFloat {
-        let base = NSFont.systemFont(ofSize: 8, weight: .semibold)
-        let font = base.fontDescriptor.withDesign(.rounded).flatMap { NSFont(descriptor: $0, size: 8) } ?? base
-        let size = (text as NSString).size(withAttributes: [.font: font])
+        let size = (text as NSString).size(withAttributes: [.font: markFont])
         let radians = degrees * .pi / 180
         return size.width / 2 * abs(cos(radians)) + size.height / 2 * abs(sin(radians))
     }
 
     private func gaugeArc(diameter: CGFloat) -> some View {
-        let lineWidth = Self.arcLineWidth
+        let fraction = model.liveSpeed?.fraction ?? 0
+        let color = model.phase == .upload ? palette.upload : palette.download
+        func arc(_ fraction: Double, color: Color) -> some View {
+            Circle()
+                .trim(from: Self.arcStart, to: Self.arcStart + Self.arcSpan * fraction)
+                .stroke(color, style: StrokeStyle(lineWidth: Self.arcLineWidth, lineCap: .round))
+                .rotationEffect(.degrees(90))
+        }
         return ZStack {
-            Circle()
-                .trim(from: Self.arcStart, to: Self.arcStart + Self.arcSpan)
-                .stroke(
-                    palette.cardBorder,
-                    style: StrokeStyle(lineWidth: lineWidth, lineCap: .round)
-                )
-                .rotationEffect(.degrees(90))
-
-            Circle()
-                .trim(from: Self.arcStart, to: Self.arcStart + Self.arcSpan * arcFraction)
-                .stroke(
-                    arcColor,
-                    style: StrokeStyle(lineWidth: lineWidth, lineCap: .round)
-                )
-                .rotationEffect(.degrees(90))
-                .shadow(color: arcColor.opacity(arcFraction > 0.02 ? 0.16 : 0), radius: 2, y: 0)
-                .animation(.easeOut(duration: 0.25), value: arcFraction)
+            arc(1, color: palette.separator)
+            arc(fraction, color: color)
+                .animation(.easeOut(duration: 0.25), value: fraction)
         }
         .frame(width: diameter, height: diameter)
         .allowsHitTesting(false)
@@ -516,11 +396,10 @@ private struct SpeedTestSpeedCardView: View {
         } label: {
             ZStack {
                 Circle()
-                    .fill(.ultraThinMaterial)
-                    .overlay(Circle().fill(palette.controlBackground))
-                    .overlay(Circle().fill(Color.primary.opacity(isGaugeHovering ? 0.05 : 0)))
-                Circle()
-                    .strokeBorder(palette.cardBorder, lineWidth: MonitorTheme.borderLineWidth)
+                    .fill(palette.controlBackground)
+                    .overlay {
+                        if isGaugeHovering { Circle().fill(palette.primaryText.opacity(0.055)) }
+                    }
                 gaugeCenter
             }
             .frame(width: side, height: side)
@@ -534,22 +413,23 @@ private struct SpeedTestSpeedCardView: View {
 
     private var gaugeCenter: some View {
         VStack(spacing: 1) {
-            if showsConnectionSpinner {
+            if model.phase == .latency && model.livePing == nil {
                 ProgressView()
                     .controlSize(.small)
                     .frame(width: 20, height: 20)
             } else {
-                Text(heroText)
-                    .font(.system(size: heroIsNumeric ? 20 : 16, weight: .semibold, design: .rounded))
-                    .foregroundStyle(heroColor)
+                let hero = centerReading
+                Text(hero.value)
+                    .font(.system(size: hero.numeric ? 21 : 15, weight: .medium))
+                    .foregroundStyle(hero.color)
                     .monospacedDigit()
                     .contentTransition(.numericText())
                     .lineLimit(1)
                     .minimumScaleFactor(0.6)
 
-                if let unit = heroUnit {
+                if let unit = hero.unit {
                     Text(unit)
-                        .font(.system(size: 9, weight: .semibold, design: .rounded))
+                        .font(.system(size: 9, weight: .medium))
                         .foregroundStyle(palette.secondaryText)
                 }
             }
@@ -557,104 +437,68 @@ private struct SpeedTestSpeedCardView: View {
         .padding(.horizontal, 14)
     }
 
-    /// 已开始、还没有延迟读数：选服和首包到达之前。下载、上传出速度前仍用三个点。
-    private var showsConnectionSpinner: Bool {
-        model.phase == .latency && model.livePing == nil
+    private var centerReading: (value: String, unit: String?, color: Color, numeric: Bool) {
+        switch model.phase {
+        case .latency:
+            (SpeedTestMath.formatMilliseconds(model.livePing), strings.speedTestUnitMs, palette.primaryText, true)
+        case .download, .upload:
+            (model.liveSpeed?.rate.value ?? "…", model.liveSpeed?.rate.unit,
+             model.phase == .upload ? palette.upload : palette.download, true)
+        case .failed:
+            (failureText, nil, palette.primaryText, false)
+        case .idle, .finished:
+            (strings.speedTestStart, nil, palette.primaryText, false)
+        }
     }
 
     private var statsRow: some View {
         HStack(spacing: 0) {
-            statCell(
-                label: strings.speedTestPing,
-                value: SpeedTestMath.formatMilliseconds(model.pingMilliseconds),
-                unit: strings.speedTestUnitMs,
-                valueColor: palette.primaryText
-            )
-            statCell(
-                label: strings.speedTestJitter,
-                value: SpeedTestMath.formatMilliseconds(model.jitterMilliseconds),
-                unit: strings.speedTestUnitMs,
-                valueColor: palette.primaryText
-            )
-            statCell(
-                label: strings.speedTestDownload,
-                value: downloadStat.value,
-                unit: downloadStat.unit,
-                valueColor: downloadStatColor
-            )
-            statCell(
-                label: strings.speedTestUpload,
-                value: uploadStat.value,
-                unit: uploadStat.unit,
-                valueColor: uploadStatColor
-            )
+            latencyCell(strings.speedTestPing, model.pingMilliseconds)
+            latencyCell(strings.speedTestJitter, model.jitterMilliseconds)
+            rateCell(strings.speedTestDownload, .download, model.downloadMegabits, palette.download)
+            rateCell(strings.speedTestUpload, .upload, model.uploadMegabits, palette.upload)
         }
         .frame(height: 46)
     }
 
-    private func statCell(label: String, value: String, unit: String, valueColor: Color) -> some View {
-        VStack(spacing: 1) {
-            Text(label)
-                .font(.system(size: 9, weight: .medium))
-                .foregroundStyle(palette.secondaryText)
-                .lineLimit(1)
-            Text(value)
-                .font(.system(size: 12, weight: .semibold, design: .rounded))
-                .foregroundStyle(valueColor)
-                .monospacedDigit()
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-            Text(unit)
-                .font(.system(size: 8, weight: .semibold, design: .rounded))
-                .foregroundStyle(palette.tertiaryText)
+    private func latencyCell(_ title: String, _ milliseconds: Double?) -> some View {
+        StatCell(label: title, palette: palette, valueColor: palette.primaryText) {
+            (SpeedTestMath.formatMilliseconds(milliseconds), strings.speedTestUnitMs)
         }
-        .frame(maxWidth: .infinity)
     }
 
-    private var heroText: String {
-        switch model.phase {
-        case .latency:
-            if let livePing = model.livePing {
-                return SpeedTestMath.formatMilliseconds(livePing)
+    private func rateCell(_ title: String, _ phase: SpeedTestPhase, _ result: Double?, _ color: Color) -> some View {
+        let live = model.phase == phase
+        let tint = live || model.phase == .finished ? color : palette.primaryText
+        return StatCell(label: title, palette: palette, valueColor: tint) {
+            live ? (model.liveSpeed?.rate ?? ("…", "MB/s")) : SpeedTestMath.formatByteRate(megabits: result)
+        }
+    }
+
+    private struct StatCell: View {
+        let label: String
+        let palette: MonitorPalette
+        let valueColor: Color
+        let reading: () -> (String, String)
+
+        var body: some View {
+            let (value, unit) = reading()
+            VStack(spacing: 2) {
+                Text(label)
+                    .font(MonitorTheme.labelFont)
+                    .foregroundStyle(palette.secondaryText)
+                    .lineLimit(1)
+                Text(value)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(valueColor)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                Text(unit)
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(palette.tertiaryText)
             }
-            return "…"
-        case .download, .upload:
-            return liveSpeedText.value
-        case .failed:
-            return failureText
-        case .idle, .finished:
-            return strings.speedTestStart
-        }
-    }
-
-    private var heroIsNumeric: Bool {
-        switch model.phase {
-        case .download, .upload: true
-        case .latency: model.livePing != nil
-        case .idle, .finished, .failed: false
-        }
-    }
-
-    private var heroColor: Color {
-        switch model.phase {
-        case .download:
-            return downloadColor
-        case .upload:
-            return uploadColor
-        default:
-            return palette.primaryText
-        }
-    }
-
-    private var heroUnit: String? {
-        switch model.phase {
-        case .latency where model.livePing != nil:
-            return strings.speedTestUnitMs
-        case .download, .upload:
-            guard model.hasLiveSpeedSample else { return nil }
-            return liveSpeedText.unit
-        default:
-            return nil
+            .frame(maxWidth: .infinity)
         }
     }
 
@@ -686,52 +530,6 @@ private struct SpeedTestSpeedCardView: View {
             return strings.speedTestTimeout
         case .generic, .none:
             return strings.speedTestGenericError
-        }
-    }
-
-    private var arcFraction: Double {
-        switch model.phase {
-        case .download, .upload:
-            return SpeedTestMath.gaugeFraction(megabits: model.gaugeMegabits)
-        case .idle, .latency, .finished, .failed:
-            return 0
-        }
-    }
-
-    private var arcColor: Color {
-        model.phase == .upload ? uploadColor : downloadColor
-    }
-
-    private var downloadStat: (value: String, unit: String) {
-        if model.phase == .download {
-            return liveSpeedText
-        }
-        return SpeedTestMath.formatByteRate(megabits: model.downloadMegabits)
-    }
-
-    private var uploadStat: (value: String, unit: String) {
-        if model.phase == .upload {
-            return liveSpeedText
-        }
-        return SpeedTestMath.formatByteRate(megabits: model.uploadMegabits)
-    }
-
-    private var liveSpeedText: (value: String, unit: String) {
-        guard model.hasLiveSpeedSample else { return ("…", "MB/s") }
-        return SpeedTestMath.formatByteRate(megabits: model.gaugeMegabits)
-    }
-
-    private var downloadStatColor: Color {
-        switch model.phase {
-        case .download, .finished: downloadColor
-        default: palette.primaryText
-        }
-    }
-
-    private var uploadStatColor: Color {
-        switch model.phase {
-        case .upload, .finished: uploadColor
-        default: palette.primaryText
         }
     }
 

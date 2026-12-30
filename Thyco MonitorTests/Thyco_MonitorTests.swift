@@ -13,6 +13,113 @@ import Testing
 @MainActor
 @Suite(.serialized)
 struct Thyco_MonitorTests {
+    @Test func panelMenusAreExclusiveAndRefreshLoginStateWhenOpened() throws {
+        let model = SystemMonitorViewModel(isPreview: true)
+        let menus: [PanelMenu?] = [nil, .device(.input), .device(.output), .settings]
+        // 行是当前菜单，列是收起、输入、输出、设置。每行从初始态构造，不依赖上一条轨迹。
+        let transitions = [[0, 1, 2, 3], [0, 0, 2, 3], [0, 1, 0, 3], [0, 1, 2, 0]]
+        for (row, start) in menus.enumerated() {
+            for (column, action) in menus.enumerated() {
+                model.dismissMenu()
+                if let start { model.toggleMenu(start) }
+                try #require(model.activeMenu == start)
+                if let action { model.toggleMenu(action) } else { model.dismissMenu() }
+                let expected = menus[transitions[row][column]]
+                try #require(model.activeMenu == expected, "state=\(row) action=\(column)")
+                if expected == .settings {
+                    #expect(model.launchAtLoginEnabled == LaunchAtLoginService.isEnabled)
+                }
+            }
+        }
+    }
+
+    @Test func statusBarToggleDistinguishesDuplicateClicksToTheNanosecond() throws {
+        typealias State = MonitorPanelController.PresentationState
+        let start = ContinuousClock.now
+        let closing = State.dismissing(since: start)
+        for age in [0, 1, 49_999_999, 50_000_000, 50_000_001, 160_000_000] {
+            let now = start.advanced(by: .nanoseconds(age))
+            try #require(State.hidden.shouldShowOnToggle(at: now))
+            try #require(!State.presenting.shouldShowOnToggle(at: now))
+            try #require(!State.visible.shouldShowOnToggle(at: now))
+            try #require(closing.shouldShowOnToggle(at: now) == (age > 50_000_000), "age=\(age) ns")
+        }
+    }
+
+    @Test func restartingMonitoringDropsQueuedResultsAndRebuildsBaseline() async throws {
+        let scheduler = MonitorUpdateScheduler()
+        defer { scheduler.stop() }
+        var obsoleteDeliveries = 0
+        var baselines: [Bool] = []
+        var receivedStorage = false
+        scheduler.start { _ in obsoleteDeliveries += 1 }
+        // 在主线程让出执行权前重开，第一轮排队的结果也必须失效。
+        scheduler.start { sample in
+            switch sample {
+            case .fast(let value): baselines.append(value.isBaseline)
+            case .storage: receivedStorage = true
+            case .battery: break
+            }
+        }
+        try await waitUntil { baselines.count >= 2 && receivedStorage }
+        scheduler.stop()
+        #expect(obsoleteDeliveries == 0)
+        #expect(baselines.prefix(2) == [true, false])
+        #expect(receivedStorage)
+    }
+
+    @Test func cleaningOverlaysFollowScreenChangesWithoutTakingFocus() async throws {
+        var overlays = ScreenCleanOverlays()
+        defer { overlays.removeAll() }
+        let primary = NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let left = NSRect(x: -1920, y: 80, width: 1920, height: 1080)
+        let resized = NSRect(x: 0, y: 0, width: 1280, height: 800)
+        let below = NSRect(x: 120, y: -900, width: 1440, height: 900)
+        let layouts = [[], [primary], [resized], [left], [primary, left], [left, resized],
+                       [left, primary, below], [below, resized, left]]
+        for before in layouts {
+            await Task.yield()
+            for after in layouts {
+                overlays.update(frames: before, language: .chs) {}
+                let previous = overlays.windows
+                overlays.update(frames: after, language: .chs) {}
+                try #require(overlays.windows.map(\.frame) == after, "before=\(before) after=\(after)")
+                try #require(zip(previous, overlays.windows).allSatisfy { $0 === $1 })
+                for (window, frame) in zip(overlays.windows, after) {
+                    try #require(!window.isVisible && window.contentView?.frame.size == frame.size)
+                }
+            }
+        }
+        overlays.removeAll()
+        #expect(overlays.windows.isEmpty)
+    }
+
+    @Test func unavailableCleanerSurvivesReadsUntilExplicitlyCleared() throws {
+        let suite = "CleanerTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let key = "storageCleanerAppPath"
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        let files = FileManager.default
+        try files.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: root) }
+        for name in ["磁盘 工具", "Clean.app", "X #1"] {
+            let url = root.appendingPathComponent(name).appendingPathExtension("app")
+            defaults.set(url.path, forKey: key)
+            for _ in 0..<3 {
+                try #require(StorageCleanerAppService.savedApp(in: defaults) == nil)
+                try #require(defaults.string(forKey: key) == url.path)
+            }
+            try files.createDirectory(at: url, withIntermediateDirectories: false)
+            try #require(StorageCleanerAppService.savedApp(in: defaults)?.url.path == url.path)
+            try files.removeItem(at: url)
+            try #require(StorageCleanerAppService.savedApp(in: defaults) == nil)
+            try #require(defaults.string(forKey: key) == url.path)
+            StorageCleanerAppService.clearApp(in: defaults)
+            #expect(defaults.string(forKey: key) == nil)
+        }
+    }
+
     @Test func configureReusesPanel() {
         let controller = MonitorPanelController(
             viewModel: SystemMonitorViewModel(isPreview: true),
@@ -157,7 +264,7 @@ struct Thyco_MonitorTests {
     @Test func typeRacingVisibleCharactersMatchOnScreenStream() throws {
         let laneWidth: CGFloat = 500
         let engine = TypeRacingGameEngine()
-        engine.prepare(language: .eng)
+        engine.prepare()
         engine.configureLaneWidth(laneWidth)
         engine.handleInput(" ")
         // 约 25 秒：滚动距离超过起始位置，最早打过的字符已滚出左缘。
@@ -174,14 +281,10 @@ struct Thyco_MonitorTests {
             let x = laneWidth * 0.68 + CGFloat(index) * width - engine.streamOffset
             return x > -width && x < laneWidth + width * 2
         }
-        let visible = engine.visibleCharacters()
-        #expect((expected.first ?? 0) > 0)
-        #expect(visible.map(\.index) == expected)
-        #expect(visible.first { $0.state == .current }?.index == engine.streamIndex)
         let glyphs = engine.visibleGlyphItems()
-        #expect(glyphs.map(\.index) == visible.map(\.index))
-        #expect(glyphs.map(\.state) == visible.map(\.state))
-        #expect(glyphs.map { $0.baseX - engine.streamOffset } == visible.map(\.x))
+        #expect((expected.first ?? 0) > 0)
+        #expect(glyphs.map(\.index) == expected)
+        #expect(glyphs.first { $0.state == .current }?.index == engine.streamIndex)
         let pixelOffset = (engine.streamOffset - engine.streamBaseFraction).rounded(.up)
         for glyph in glyphs {
             let oldSnappedX = (glyph.baseX - engine.streamOffset).rounded(.down)
@@ -247,13 +350,7 @@ struct Thyco_MonitorTests {
     /// 动画耗时受测试宿主负载影响，不能固定 sleep 后断言；轮询到目标状态或超时再让断言失败。
     private func waitUntil(timeout: Duration = .seconds(4), _ condition: () -> Bool) async throws {
         let deadline = ContinuousClock.now.advanced(by: timeout)
-        var pollsAfterDeadline = 0
-        while !condition() {
-            // 深跑时其它 MainActor 属性测试可能长时间占用主线程，第一次 sleep 醒来已超过
-            // 实际耗时 deadline，但动画此时才刚开始推进。超时后至少保留 20 次轮询，
-            // 给动画一个实际运行窗口；若状态始终不正确，仍会在约 4.4s 后断言失败。
-            if ContinuousClock.now >= deadline, pollsAfterDeadline >= 20 { break }
-            if ContinuousClock.now >= deadline { pollsAfterDeadline += 1 }
+        while !condition() && ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(20))
         }
     }

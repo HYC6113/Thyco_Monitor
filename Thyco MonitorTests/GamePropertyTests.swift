@@ -8,6 +8,37 @@ import Testing
 @MainActor
 @Suite(.serialized)
 struct GamePropertyTests {
+    @Test func circuitKeepsOriginalPositionsAcrossLaps() {
+        let circuit = TypeRacingCircuitTrack(size: CGSize(width: 560, height: 206))
+        // 旧版 140 点路线在起点、凹口及两侧直道的坐标，允许 CoreGraphics 的单精度取整差异。
+        let points: [(CGFloat, CGFloat, CGFloat)] = [
+            (0, 12, 24.74), (0.125, 148.8, 46.124966), (0.25, 287.821188, 84.8),
+            (0.5, 468, 120.402182), (0.725, 226.547103, 194)
+        ]
+        for (phase, x, y) in points {
+            for lap in [-1, 0, 1] {
+                let point = circuit.point(at: phase + CGFloat(lap))
+                #expect(hypot(point.x - x, point.y - y) < 0.001)
+            }
+        }
+    }
+
+    @Test func glyphSnapshotsShareOnlyEquivalentVisibleContent() throws {
+        let engine = TypeRacingGameEngine()
+        engine.configureLaneWidth(564)
+        engine.restart()
+        let initial = engine.visibleGlyphItems()
+        let first = try #require(initial.first)
+        engine.tick(delta: 1 / 60.0)
+        #expect(initial == engine.visibleGlyphItems())
+        engine.handleInput(String(first.character))
+        #expect(initial != engine.visibleGlyphItems())
+        #expect(initial.first?.state == .current)
+        #expect(engine.visibleGlyphItems().first?.state == .typed)
+        engine.configureLaneWidth(570)
+        #expect(initial.first?.baseX != engine.visibleGlyphItems().first?.baseX)
+    }
+
     @Test func generatedStreamsContainOnlyTypingCharacters() {
         let seed = propertySeed(0x57EA)
         let count = propertyCaseCount(0x57EA)
@@ -102,14 +133,133 @@ struct GamePropertyTests {
         }
     }
 
-    @Test func visibleCharactersCoverExactlyTheOnscreenStreamInEveryState() {
+    @Test func distanceDependsOnPlayingTimeAndCorrectKeysInsteadOfFrameCount() {
+        for fps in [30, 60, 120] {
+            let engine = TypeRacingGameEngine()
+            engine.handleInput(" ")
+            engine.handleInput(String(engine.streamText[0]))
+            for _ in 0..<(fps * 10) {
+                engine.tick(delta: 1.0 / Double(fps))
+            }
+            engine.tick(delta: 2) // 唤醒后忽略过长的停顿
+            #expect(engine.phase == .playing)
+            #expect(engine.distanceMeters == 602, "fps=\(fps)")
+            engine.restart()
+            #expect(engine.distanceMeters == 0)
+        }
+    }
+
+    @Test func scoreIsInvariantUnderFrameSplittingPausesAndMistakes() async throws {
+        let seed = propertySeed(0x5C0AE)
+        var rng = SeededGenerator(seed: seed)
+        // 1/1024 秒可以被 Double 精确表示。两次游戏的总时长与正确按键数相同，分帧和错字不同。
+        let engine = TypeRacingGameEngine()
+        defer { engine.teardown() }
+        for iteration in 0..<propertyCaseCount(0x5C0AE) {
+            if iteration.isMultiple(of: 32) { await Task.yield() }
+            let total = rng.int(in: 1...8192)
+            let keys = rng.int(in: 0...64)
+            let expected = (60 * total + 512) / 1024 + 2 * keys
+            for split in [false, true] {
+                engine.restart()
+                try #require(!engine.wrongFlash && engine.distanceMeters == 0)
+                let correct = engine.streamText.prefix(keys)
+                if split {
+                    let wrong = engine.streamText[0] == "A" ? "B" : "A"
+                    engine.handleInput(wrong)
+                    try #require(engine.wrongFlash && engine.streamIndex == 0)
+                }
+                engine.handleInput(String(correct))
+                var remaining = total
+                while remaining > 0 {
+                    let ticks = min(remaining, split ? rng.int(in: 1...128) : 511)
+                    if split { engine.tick(delta: rng.element(of: [-1, 0, 0.5, 4, .nan, .infinity])) }
+                    engine.tick(delta: Double(ticks) / 1024)
+                    remaining -= ticks
+                }
+                try #require(engine.phase == .playing && engine.distanceMeters == expected,
+                             "seed=\(seed) iteration=\(iteration) ticks=\(total) keys=\(keys) split=\(split)")
+            }
+        }
+    }
+
+    @Test func wrongKeysOnlyTriggerFlashWithoutChangingMotion() throws {
+        let clean = TypeRacingGameEngine()
+        let mistakes = TypeRacingGameEngine()
+        clean.restart()
+        mistakes.restart()
+        defer { mistakes.teardown() }
+        let wrong = mistakes.streamText[0] == "A" ? "B" : "A"
+        for frame in 0..<240 {
+            if frame.isMultiple(of: 12) { mistakes.handleInput(wrong) }
+            clean.tick(delta: 1 / 60)
+            mistakes.tick(delta: 1 / 60)
+            try #require(mistakes.wrongFlash && mistakes.streamIndex == 0)
+            try #require(mistakes.streamOffset == clean.streamOffset && mistakes.roadTravel == clean.roadTravel)
+            try #require(mistakes.distanceMeters == clean.distanceMeters)
+        }
+        mistakes.restart()
+        #expect(!mistakes.wrongFlash)
+    }
+
+    @Test func halfMeterTiesRoundTheSameAtDifferentRefreshRates() throws {
+        // 奇数个 1/8 秒对应精确的半米边界。不能因为分帧的累计误差丢掉一米。
+        for fps in [24, 40, 120, 144, 240] {
+            let engine = TypeRacingGameEngine()
+            engine.restart()
+            for eighth in 1...64 {
+                for _ in 0..<(fps / 8) { engine.tick(delta: 1 / Double(fps)) }
+                try #require(engine.distanceMeters == (15 * eighth + 1) / 2, "fps=\(fps) eighth=\(eighth)")
+            }
+        }
+    }
+
+    @Test func visibleRangeMatchesStrictEdgesAtAdjacentRepresentableWidths() throws {
+        let engine = TypeRacingGameEngine()
+        engine.restart()
+        let width = TypeRacingGameEngine.charWidth
+        for frame in 0...30 {
+            if frame > 0 { engine.tick(delta: 1 / 60) }
+            // 由右侧开区间边界反推轨道宽度，再用实际绘制顺序逐字判断。
+            for index in 11...20 {
+                let exact = (CGFloat(index - 2) * width - engine.streamOffset) / 0.32
+                for lane in [exact.nextDown, exact, exact.nextUp] {
+                    engine.configureLaneWidth(lane)
+                    let x = lane * 0.68 + CGFloat(index) * width - engine.streamOffset
+                    let drawn = engine.visibleGlyphItems().indices.contains(index)
+                    try #require(drawn == (x < lane + 2 * width), "frame=\(frame) lane=\(lane) index=\(index) x=\(x)")
+                }
+            }
+        }
+    }
+
+    @Test func leftEdgeExcludesFullyScrolledGlyphsAtAdjacentRepresentableWidths() throws {
+        let engine = TypeRacingGameEngine()
+        engine.restart()
+        engine.handleInput(String(engine.streamText.prefix(64)))
+        let width = TypeRacingGameEngine.charWidth
+        for _ in 0..<30 { engine.tick(delta: 0.4) }
+        for index in 0...7 {
+            let exact = (engine.streamOffset - CGFloat(index + 1) * width) / 0.68
+            for lane in [exact.nextDown, exact, exact.nextUp] {
+                engine.configureLaneWidth(lane)
+                let x = lane * 0.68 + CGFloat(index) * width - engine.streamOffset
+                let drawn = engine.visibleGlyphItems().indices.contains(index)
+                try #require(drawn == (x > -width), "lane=\(lane) index=\(index) x=\(x)")
+            }
+        }
+    }
+
+    @Test func visibleCharactersCoverExactlyTheOnscreenStreamInEveryState() async {
         let seed = propertySeed(0x715B1E)
         let count = propertyCaseCount(0x715B1E)
         var rng = SeededGenerator(seed: seed)
 
         for iteration in 0..<count {
+            // 每组最多模拟 1200 帧，组间释放主线程给同一宿主的窗口动画和计时器。
+            await Task.yield()
             let engine = TypeRacingGameEngine()
-            engine.prepare(language: rng.bool() ? .chs : .eng)
+            engine.prepare()
             let inputWidth = CGFloat(rng.int(in: 320...700))
             engine.configureLaneWidth(inputWidth)
             engine.handleInput(" ")
@@ -140,7 +290,7 @@ struct GamePropertyTests {
         let seeds: [UInt64] = [0xC0B1, 0xC0B2, 0xC0B3, 0xC0B4]
         for (caseIndex, seed) in seeds.enumerated() {
             let engine = TypeRacingGameEngine()
-            engine.prepare(language: .eng)
+            engine.prepare()
             let inputWidth: CGFloat = 500
             engine.configureLaneWidth(inputWidth)
             engine.handleInput(" ")
@@ -228,31 +378,24 @@ struct GamePropertyTests {
         context: String
     ) {
         let charWidth = TypeRacingGameEngine.charWidth
-        let visible = engine.visibleCharacters()
         let glyphs = engine.visibleGlyphItems()
 
         let expectedIndices = engine.streamText.indices.filter { index in
             let x = streamStartX + CGFloat(index) * charWidth - engine.streamOffset
             return x > -charWidth && x < laneWidth + charWidth * 2
         }
-        #expect(visible.map(\.index) == expectedIndices, "\(context) indices")
-        #expect(Set(visible.map(\.index)).count == visible.count, "\(context) duplicate indices")
-        #expect(glyphs.map(\.index) == visible.map(\.index), "\(context) glyph indices")
-        #expect(glyphs.map(\.character) == visible.map(\.character), "\(context) glyph characters")
-
-        for (glyph, character) in zip(glyphs, visible) {
-            let expectedState: TypeRacingCharState = glyph.index < engine.streamIndex
+        #expect(glyphs.map(\.index) == expectedIndices, "\(context) indices")
+        let pixelOffset = (engine.streamOffset - engine.streamBaseFraction).rounded(.up)
+        for (glyph, index) in zip(glyphs, expectedIndices) {
+            let expectedState: TypeRacingCharState = index < engine.streamIndex
                 ? .typed
-                : (glyph.index == engine.streamIndex ? .current : .pending)
-            #expect(glyph.state == expectedState, "\(context) state index=\(glyph.index)")
-            #expect(character.state == expectedState, "\(context) character state index=\(glyph.index)")
-            #expect(
-                abs(character.x - (glyph.baseX - engine.streamOffset)) < 1e-9,
-                "\(context) x/baseX index=\(glyph.index)"
-            )
+                : (index == engine.streamIndex ? .current : .pending)
+            let baseX = streamStartX + CGFloat(index) * charWidth
+            #expect(glyph.character == engine.streamText[index], "\(context) character index=\(index)")
+            #expect(glyph.state == expectedState, "\(context) state index=\(index)")
+            #expect(glyph.baseX == baseX, "\(context) x index=\(index)")
             // 视图像素对齐与旧逐字形 floor(baseX - offset) 完全等价。
-            let oldSnappedX = (glyph.baseX - engine.streamOffset).rounded(.down)
-            let pixelOffset = (engine.streamOffset - engine.streamBaseFraction).rounded(.up)
+            let oldSnappedX = (baseX - engine.streamOffset).rounded(.down)
             let newSnappedX = glyph.baseX.rounded(.down) - pixelOffset
             #expect(newSnappedX == oldSnappedX, "\(context) pixel alignment index=\(glyph.index)")
         }

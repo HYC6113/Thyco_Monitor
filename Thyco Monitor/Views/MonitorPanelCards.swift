@@ -1,37 +1,39 @@
 import AppKit
-import CoreAudio
 import SwiftUI
 
 // MARK: - 顶栏
 
 struct PanelHeaderRow: View {
     let viewModel: SystemMonitorViewModel
-    let onCloseMenus: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
 
     private var palette: MonitorPalette { .of(colorScheme) }
+    private var strings: MonitorStrings { MonitorStrings(language: viewModel.appLanguage) }
     private var isDark: Bool { colorScheme == .dark }
 
     var body: some View {
         HStack(spacing: 8) {
-            CircleIconButton(symbolName: "power", style: .accent, accent: palette.accent) {
+            PanelIconButton(systemName: "power", tint: palette.accent) {
                 NSApp.terminate(nil)
             }
+            .accessibilityLabel(strings.quit)
 
             Text(viewModel.headerSummary)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(palette.primaryText)
+                .font(MonitorTheme.labelFont)
+                .foregroundStyle(palette.secondaryText)
+                .minimumScaleFactor(0.85)
                 .lineLimit(1)
                 .frame(maxWidth: .infinity)
 
-            CircleIconButton(
-                symbolName: isDark ? "moon.fill" : "sun.max.fill",
-                style: .theme(isDark: isDark)
+            PanelIconButton(
+                systemName: isDark ? "moon.fill" : "sun.max.fill",
+                tint: palette.appearanceIcon
             ) {
-                onCloseMenus()
+                viewModel.dismissMenu()
                 viewModel.toggleAppearance(isCurrentlyDark: isDark)
             }
+            .accessibilityLabel(isDark ? strings.switchToLight : strings.switchToDark)
         }
         .frame(height: MonitorPanelLayout.headerHeight)
     }
@@ -49,42 +51,30 @@ struct CPUNetworkCard: View {
 
     var body: some View {
         MonitorCard(colorScheme: colorScheme) {
-            VStack(alignment: .leading, spacing: CardRhythm.metricToLowerGap) {
+            VStack(alignment: .leading, spacing: CardRhythm.metricToGroupGap) {
                 HStack(spacing: 0) {
-                    LiveMetricBlock(
-                        value: viewModel.cpuTemperatureDisplay,
-                        unit: "C",
-                        label: strings.cpuTemperature,
-                        palette: palette
-                    )
-                    .frame(maxWidth: .infinity)
+                    LiveMetricBlock(value: { viewModel.cpuTemperatureDisplay }, unit: "°C", label: strings.cpuTemperature, palette: palette)
 
-                    LiveMetricBlock(
-                        value: viewModel.fanRPMDisplay,
-                        unit: "rpm",
-                        label: strings.fan,
-                        palette: palette
-                    )
-                    .frame(maxWidth: .infinity)
+                    LiveMetricBlock(value: { viewModel.fanRPMDisplay }, unit: "rpm", label: strings.fan, palette: palette)
                 }
                 .frame(height: CardRhythm.metricHeaderAreaHeight, alignment: .bottom)
 
-                VStack(alignment: .leading, spacing: CardRhythm.itemGap) {
-                    CardSectionDivider(color: palette.cardBorder)
-
+                VStack(spacing: 9) {
                     wifiStatusButton
 
                     HStack(spacing: 0) {
-                        NetworkThroughput(
+                        ByteMetricBlock(
                             label: strings.upload,
-                            value: viewModel.uploadSpeedDisplay,
+                            value: { viewModel.uploadSpeedDisplay },
                             palette: palette
                         )
-                        NetworkThroughput(
+                        .frame(maxWidth: .infinity)
+                        ByteMetricBlock(
                             label: strings.download,
-                            value: viewModel.downloadSpeedDisplay,
+                            value: { viewModel.downloadSpeedDisplay },
                             palette: palette
                         )
+                        .frame(maxWidth: .infinity)
                     }
                 }
             }
@@ -96,23 +86,20 @@ struct CPUNetworkCard: View {
             SystemToolsService.openNetworkSettings()
         } label: {
             HStack(spacing: 6) {
-                Image(systemName: "wifi")
+                Image(systemName: viewModel.wifiConnected ? "wifi" : "wifi.slash")
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(palette.accent)
+                    .foregroundStyle(viewModel.wifiConnected ? palette.accent : palette.secondaryText)
                 Text(viewModel.wifiConnected ? strings.wifiConnected : strings.wifiDisconnected)
-                    .font(.system(size: 12, weight: .medium))
+                    .font(MonitorTheme.controlFont)
                     .foregroundStyle(palette.primaryText)
                     .lineLimit(1)
                 Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(palette.tertiaryText)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(palette.controlBackground)
-            .clipShape(MonitorTheme.controlShape)
-            .overlay(
-                MonitorTheme.controlShape
-                    .strokeBorder(MonitorTheme.subtleBorderColor(for: colorScheme), lineWidth: MonitorTheme.borderLineWidth)
-            )
+            .frame(height: CardRhythm.controlHeight)
+            .panelControlGroup(palette)
             .contentShape(MonitorTheme.controlShape)
         }
         .buttonStyle(.plain)
@@ -135,22 +122,13 @@ struct StorageCard: View {
                 HStack(alignment: .top) {
                     VStack(alignment: .leading, spacing: CardRhythm.labelGap) {
                         Text(strings.availableSpace)
-                            .font(.system(size: 10, weight: .medium))
+                            .font(MonitorTheme.labelFont)
                             .foregroundStyle(palette.secondaryText)
 
-                        HStack(alignment: .firstTextBaseline, spacing: 4) {
-                            Text(viewModel.availableStorageDisplay.replacingOccurrences(of: " GB", with: ""))
-                                .font(.system(size: 32, weight: .semibold, design: .rounded))
-                                .foregroundStyle(palette.primaryText)
-                                .monospacedDigit()
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.5)
-                                .allowsTightening(true)
-                            Text("GB")
-                                .font(.system(size: 13, weight: .medium))
-                                .foregroundStyle(palette.secondaryText)
-                                .fixedSize()
-                        }
+                        MetricValue(
+                            value: viewModel.availableGBDisplay,
+                            unit: "GB", palette: palette, spacing: 4
+                        )
                     }
 
                     Spacer(minLength: 8)
@@ -159,35 +137,39 @@ struct StorageCard: View {
                         SystemToolsService.openStorageSettings()
                     } label: {
                         Image(systemName: "internaldrive")
-                            .font(.system(size: 15, weight: .medium))
-                            .foregroundStyle(palette.primaryText)
+                            .font(.system(size: 13, weight: .regular))
+                            .foregroundStyle(palette.secondaryText)
+                            .frame(width: 22, height: 19, alignment: .topTrailing)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(strings.storageSettings)
                 }
                 .frame(height: CardRhythm.metricHeaderAreaHeight, alignment: .bottom)
 
                 ProgressView(value: viewModel.storageUsageFraction)
                     .progressViewStyle(PanelCapsuleProgressStyle(colorScheme: colorScheme, accent: palette.accent))
                     .frame(height: MonitorTheme.capsuleTrackHeight)
-                    .padding(.top, CardRhythm.storageHeaderToLowerGap)
+                    .padding(.top, CardRhythm.metricToGroupGap)
 
                 HStack(spacing: 0) {
-                    StorageStatItem(
+                    ByteMetricBlock(
                         label: strings.used,
-                        value: viewModel.usedStorageDisplay,
-                        palette: palette
+                        value: { viewModel.usedStorageDisplay },
+                        palette: palette,
+                        alignment: .leading
                     )
                     Spacer(minLength: 12)
-                    StorageStatItem(
+                    ByteMetricBlock(
                         label: strings.total,
-                        value: viewModel.totalStorageDisplay,
+                        value: { viewModel.totalStorageDisplay },
                         palette: palette,
                         alignment: .trailing
                     )
                 }
-                .padding(.top, CardRhythm.itemGap)
+                .padding(.top, 5)
 
+                Spacer(minLength: 2)
                 HStack {
                     Spacer(minLength: 0)
                     StorageCleanerLaunchButton(
@@ -200,7 +182,6 @@ struct StorageCard: View {
                         onClear: { viewModel.clearStorageCleanerApp() }
                     )
                 }
-                .padding(.top, CardRhythm.rowGap)
             }
         }
     }
@@ -216,85 +197,55 @@ struct BatteryToolsCard: View {
 
     private var palette: MonitorPalette { .of(colorScheme) }
 
-    /// 低电量优先显示为红色，其次是充电中的绿色，否则跟随常规文本色
-    private var batteryValueColor: Color? {
-        if let level = viewModel.batteryPercentage, level <= 20 {
-            return palette.batteryLow
-        }
-        return viewModel.isBatteryCharging ? palette.batteryCharging : nil
-    }
-
     var body: some View {
         MonitorCard(colorScheme: colorScheme) {
-            VStack(alignment: .leading, spacing: CardRhythm.metricToLowerGap) {
+            VStack(alignment: .leading, spacing: CardRhythm.metricToGroupGap) {
                 HStack(spacing: 0) {
-                    LiveMetricBlock(
-                        value: viewModel.batteryDisplay,
-                        unit: "%",
-                        label: strings.batteryLevel,
-                        palette: palette,
-                        valueColor: batteryValueColor,
-                        overlaysLeadingAccessory: true,
-                        leadingAccessory: {
-                            if viewModel.isBatteryCharging {
-                                BatteryChargingIcon(color: batteryValueColor ?? palette.batteryCharging)
-                            }
-                        }
-                    )
-                    .frame(maxWidth: .infinity)
-
-                    LiveMetricBlock(
-                        value: viewModel.cpuLoadDisplay,
-                        unit: "%",
-                        label: strings.cpuLoad,
-                        palette: palette
-                    )
-                    .frame(maxWidth: .infinity)
+                    BatteryMetric(viewModel: viewModel, label: strings.batteryLevel, palette: palette)
+                    LiveMetricBlock(value: { viewModel.cpuLoadDisplay }, unit: "%", label: strings.cpuLoad, palette: palette)
                 }
                 .frame(height: CardRhythm.metricHeaderAreaHeight, alignment: .bottom)
 
                 VStack(alignment: .leading, spacing: 0) {
-                    CardSectionDivider(color: palette.cardBorder)
-                        .padding(.bottom, CardRhythm.itemGap)
-
                     VStack(spacing: 0) {
                         ToggleRow(
                             title: strings.hideDesktop,
-                            isOn: Binding(
-                                get: { viewModel.hideDesktop },
-                                set: { viewModel.updateHideDesktop($0) }
-                            ),
-                            showDivider: true,
+                            isOn: Binding(get: { viewModel.hideDesktop }, set: viewModel.updateHideDesktop),
                             palette: palette
                         )
+                        CardDivider(color: palette.separator)
                         ToggleRow(
                             title: strings.cleanMode,
-                            isOn: Binding(
-                                get: { viewModel.cleanMode },
-                                set: { viewModel.updateCleanMode($0) }
-                            ),
+                            isOn: Binding(get: { viewModel.cleanMode }, set: viewModel.updateCleanMode),
                             palette: palette
                         )
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 2)
-                    .background(palette.controlBackground)
-                    .clipShape(MonitorTheme.controlShape)
-                    .overlay(
-                        MonitorTheme.controlShape
-                            .strokeBorder(MonitorTheme.subtleBorderColor(for: colorScheme), lineWidth: MonitorTheme.borderLineWidth)
-                    )
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .overlay(alignment: .bottomLeading) {
+                    .panelControlGroup(palette)
+                    Spacer(minLength: 2)
                     TypeRacingEntryButton(palette: palette) {
-                        viewModel.presentTypeRacing()
+                        viewModel.onPresentCompanion?(.game)
                     }
-                    .padding(.leading, 5)
-                    .offset(y: 6)
+                    .padding(.leading, 8)
                 }
             }
         }
+    }
+}
+
+private struct BatteryMetric: View {
+    let viewModel: SystemMonitorViewModel
+    let label: String
+    let palette: MonitorPalette
+
+    var body: some View {
+        let level = viewModel.batteryPercentage
+        let charging = viewModel.isBatteryCharging
+        LiveMetricBlock(
+            value: { level.map(String.init) ?? "—" },
+            unit: "%", label: label, palette: palette,
+            valueColor: palette.batteryColor(level: level, charging: charging),
+            charging: charging
+        )
     }
 }
 
@@ -303,7 +254,6 @@ struct BatteryToolsCard: View {
 struct MemoryCard: View {
     let viewModel: SystemMonitorViewModel
     let strings: MonitorStrings
-    let titleTracking: CGFloat
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -314,29 +264,21 @@ struct MemoryCard: View {
             HStack(alignment: .top, spacing: 0) {
                 MemoryColumn(
                     title: strings.memoryOverviewTitle,
-                    titleTracking: titleTracking,
                     entries: viewModel.memoryOverview,
                     strings: strings,
                     palette: palette
                 )
 
-                CardColumnDivider(color: palette.cardBorder)
+                CardDivider(color: palette.separator, axis: .vertical)
                     .frame(maxHeight: .infinity)
-                    .padding(.horizontal, 10)
+                    .padding(.horizontal, 7)
 
                 MemoryColumn(
                     title: strings.memoryBreakdown,
-                    titleTracking: titleTracking,
                     entries: viewModel.memoryBreakdown,
                     strings: strings,
-                    palette: palette
-                )
-            }
-            .frame(maxHeight: .infinity, alignment: .topLeading)
-            .overlay(alignment: .bottomTrailing) {
-                MemoryPressureIndicator(
-                    level: viewModel.memoryPressureLevel,
-                    accessibilityLabel: strings.memoryPressureLabel(for: viewModel.memoryPressureLevel)
+                    palette: palette,
+                    pressure: viewModel.memoryPressureLevel
                 )
             }
         }
@@ -348,8 +290,6 @@ struct MemoryCard: View {
 struct SoundCard: View {
     let viewModel: SystemMonitorViewModel
     let strings: MonitorStrings
-    @Binding var openDevicePicker: SoundDeviceKind?
-    @Binding var isSettingsMenuOpen: Bool
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -357,18 +297,9 @@ struct SoundCard: View {
 
     var body: some View {
         MonitorCard(colorScheme: colorScheme) {
-            VStack(alignment: .leading, spacing: CardRhythm.sectionGap) {
-                HStack(alignment: .top, spacing: 16) {
-                    devicePicker(
-                        title: strings.outputDevice,
-                        kind: .output,
-                        selected: selectedLabel(
-                            id: viewModel.selectedOutputDeviceID,
-                            in: outputLabels
-                        ),
-                        optionCount: viewModel.outputDevices.count,
-                        emptyPlaceholder: strings.noOutputDevice
-                    )
+            VStack(spacing: 12) {
+                HStack(alignment: .top, spacing: 14) {
+                    devicePicker(.output)
                     SoundVolumeField(
                         viewModel: viewModel,
                         strings: strings,
@@ -377,66 +308,45 @@ struct SoundCard: View {
                     )
                 }
 
-                CardSectionDivider(color: palette.cardBorder)
-
-                HStack(alignment: .top, spacing: 16) {
-                    devicePicker(
-                        title: strings.inputDevice,
-                        kind: .input,
-                        selected: selectedLabel(
-                            id: viewModel.selectedInputDeviceID,
-                            in: inputLabels
-                        ),
-                        optionCount: viewModel.inputDevices.count,
-                        emptyPlaceholder: strings.noInputDevice
-                    )
+                HStack(alignment: .top, spacing: 14) {
+                    devicePicker(.input)
                     SoundBalanceField(
                         viewModel: viewModel,
                         strings: strings,
-                        colorScheme: colorScheme,
                         palette: palette
                     )
                 }
             }
+            // 标题的可见字面比下方选择框矮，两行一起上移，让分隔线两侧的留白相等。
+            .offset(y: -2)
+            .overlay { CardDivider(color: palette.separator) }
         }
     }
 
-    private var outputLabels: [AudioDeviceLabel] {
-        AudioDeviceLabeler.labels(for: viewModel.outputDevices, language: viewModel.appLanguage)
-    }
+    /// 两个触发按钮的列表本体均由 ContentView 用 anchor preference 定位绘制。
+    private func devicePicker(_ kind: SoundDeviceKind) -> some View {
+        let isOutput = kind == .output
+        let title = isOutput ? strings.outputDevice : strings.inputDevice
+        let emptyPlaceholder = isOutput ? strings.noOutputDevice : strings.noInputDevice
+        let labels = isOutput ? viewModel.outputLabels : viewModel.inputLabels
+        let id = isOutput ? viewModel.selectedOutputDeviceID : viewModel.selectedInputDeviceID
+        let selected = id == nil ? labels.first : labels.first { $0.id == id }
+        let isEmpty = labels.isEmpty
+        let isOpen = viewModel.activeMenu == .device(kind)
 
-    private var inputLabels: [AudioDeviceLabel] {
-        AudioDeviceLabeler.labels(for: viewModel.inputDevices, language: viewModel.appLanguage)
-    }
-
-    private func selectedLabel(id: AudioDeviceID?, in labels: [AudioDeviceLabel]) -> AudioDeviceLabel? {
-        guard let id else { return labels.first }
-        return labels.first { $0.id == id }
-    }
-
-    /// 设备下拉的触发按钮；列表本体由 ContentView 用 anchor preference 定位绘制
-    private func devicePicker(
-        title: String,
-        kind: SoundDeviceKind,
-        selected: AudioDeviceLabel?,
-        optionCount: Int,
-        emptyPlaceholder: String
-    ) -> some View {
-        let isEmpty = optionCount == 0
-        let isOpen = openDevicePicker == kind
-
-        return VStack(alignment: .leading, spacing: CardRhythm.labelGap) {
+        return SoundField {
             Text(title)
-                .font(.system(size: 10, weight: .medium))
+                .font(MonitorTheme.labelFont)
                 .foregroundStyle(palette.secondaryText)
-
+                // 菜单覆盖标题时，避免文字笔画从菜单圆角处露出。
+                .opacity(isOpen ? 0 : 1)
+        } control: {
             Button {
                 guard !isEmpty else { return }
-                isSettingsMenuOpen = false
-                openDevicePicker = isOpen ? nil : kind
+                viewModel.toggleMenu(.device(kind))
             } label: {
                 HStack(spacing: 6) {
-                    if let selected, !isEmpty {
+                    if let selected {
                         AudioDeviceTitleText(
                             name: selected.name,
                             qualifier: selected.qualifier,
@@ -446,36 +356,45 @@ struct SoundCard: View {
                         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                     } else {
                         Text(emptyPlaceholder)
-                            .font(.system(size: 12, weight: .medium))
+                            .font(MonitorTheme.controlFont)
                             .foregroundStyle(palette.secondaryText)
                             .lineLimit(1)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    Spacer(minLength: 4)
                     Image(systemName: "chevron.up.chevron.down")
                         .font(.system(size: 9, weight: .semibold))
                         .foregroundStyle(palette.secondaryText)
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(palette.controlBackground)
-                .clipShape(MonitorTheme.controlShape)
-                .overlay(
-                    MonitorTheme.controlShape
-                        .strokeBorder(
-                            isOpen ? palette.accent.opacity(0.55) : MonitorTheme.subtleBorderColor(for: colorScheme),
-                            lineWidth: MonitorTheme.borderLineWidth
-                        )
-                )
+                .padding(.horizontal, 8)
+                .frame(maxWidth: .infinity, minHeight: CardRhythm.controlHeight, alignment: .leading)
+                .background(palette.controlBackground, in: MonitorTheme.controlShape)
+                .overlay {
+                    if isOpen {
+                        MonitorTheme.controlShape.strokeBorder(palette.accent, lineWidth: 1)
+                    }
+                }
                 .contentShape(MonitorTheme.controlShape)
             }
             .buttonStyle(.plain)
+            .help(selected?.accessibilityText ?? emptyPlaceholder)
             .accessibilityLabel(selected?.accessibilityText ?? emptyPlaceholder)
-            .anchorPreference(key: PickerAnchorPreferenceKey.self, value: .bounds) { [kind: $0] }
+            .anchorPreference(key: PanelMenuAnchors.self, value: .bounds) { [.device(kind): $0] }
+        }
+    }
+}
+
+/// 设备、音量和平衡使用相同的标题高度与控件中心线。
+private struct SoundField<Header: View, Control: View>: View {
+    @ViewBuilder let header: Header
+    @ViewBuilder let control: Control
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            header.frame(height: 17)
+            control.frame(height: CardRhythm.controlHeight)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
-
 }
 
 /// 音量控件只观察音量与面板活跃状态；拖动滑块不会重算整张声音卡片和设备标签。
@@ -486,19 +405,17 @@ private struct SoundVolumeField: View {
     let palette: MonitorPalette
 
     var body: some View {
-        let volume = Binding(
-            get: { viewModel.volume },
-            set: { viewModel.updateVolume($0) }
-        )
+        let volume = Binding(get: { viewModel.volume }, set: viewModel.updateVolume)
 
-        VStack(alignment: .leading, spacing: CardRhythm.labelGap + 2) {
+        let percent = "\(Int(volume.wrappedValue.rounded()))%"
+        SoundField {
             HStack(spacing: 6) {
                 Text(strings.volume)
-                    .font(.system(size: 10, weight: .medium))
+                    .font(MonitorTheme.labelFont)
                     .foregroundStyle(palette.secondaryText)
                 Spacer(minLength: 4)
                 PanelValuePill(
-                    text: "\(Int(volume.wrappedValue.rounded()))%",
+                    text: percent,
                     colorScheme: colorScheme
                 ) {
                     viewModel.toggleVolumeMute()
@@ -509,17 +426,16 @@ private struct SoundVolumeField: View {
                     isAnimating: viewModel.isPanelActive
                 )
             }
-
+        } control: {
             PanelCapsuleSlider(
                 value: volume,
                 range: 0...100,
                 accent: palette.accent,
                 showTooltip: false,
                 accessibilityLabel: strings.volume,
-                accessibilityValue: "\(Int(volume.wrappedValue.rounded()))%"
+                accessibilityValue: percent
             )
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -527,22 +443,19 @@ private struct SoundVolumeField: View {
 private struct SoundBalanceField: View {
     let viewModel: SystemMonitorViewModel
     let strings: MonitorStrings
-    let colorScheme: ColorScheme
     let palette: MonitorPalette
 
     var body: some View {
-        let balance = Binding(
-            get: { viewModel.balance },
-            set: { viewModel.updateBalance($0) }
-        )
+        let balance = Binding(get: { viewModel.balance }, set: viewModel.updateBalance)
 
-        VStack(alignment: .leading, spacing: CardRhythm.labelGap + 2) {
+        SoundField {
             Text(strings.balance)
-                .font(.system(size: 10, weight: .medium))
+                .font(MonitorTheme.labelFont)
                 .foregroundStyle(palette.secondaryText)
-
-            HStack(spacing: 8) {
+        } control: {
+            HStack(spacing: 3) {
                 PanelChannelBadge(label: "L") { viewModel.updateBalance(0) }
+                    .accessibilityLabel(strings.centerBalance)
 
                 PanelCapsuleSlider(
                     value: balance,
@@ -555,9 +468,9 @@ private struct SoundBalanceField: View {
                 )
 
                 PanelChannelBadge(label: "R") { viewModel.updateBalance(0) }
+                    .accessibilityLabel(strings.centerBalance)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -566,8 +479,6 @@ private struct SoundBalanceField: View {
 struct PanelFooterRow: View {
     let viewModel: SystemMonitorViewModel
     let strings: MonitorStrings
-    @Binding var isSettingsMenuOpen: Bool
-    @Binding var openDevicePicker: SoundDeviceKind?
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -576,81 +487,62 @@ struct PanelFooterRow: View {
     var body: some View {
         HStack(alignment: .center, spacing: 8) {
             LanguageSegmentedControl(
-                selection: Binding(
-                    get: { viewModel.appLanguage },
-                    set: { viewModel.setAppLanguage($0) }
-                ),
-                colorScheme: colorScheme,
-                palette: palette
+                selection: Binding(get: { viewModel.appLanguage }, set: viewModel.setAppLanguage),
+                colorScheme: colorScheme
             )
 
-            FooterSpeedTestButton(
-                colorScheme: colorScheme,
-                primaryText: palette.primaryText,
-                accessibilityLabel: strings.speedTestTitle
-            ) {
-                openDevicePicker = nil
-                isSettingsMenuOpen = false
-                viewModel.presentSpeedTest()
+            PanelIconButton(systemName: "globe", tint: palette.panelText, diameter: 21) {
+                viewModel.dismissMenu()
+                viewModel.onPresentCompanion?(.speedTest)
             }
+            .accessibilityLabel(strings.speedTestTitle)
 
-            FooterSettingsButton(
-                isMenuOpen: isSettingsMenuOpen,
-                colorScheme: colorScheme,
-                primaryText: palette.primaryText
+            PanelIconButton(
+                systemName: viewModel.activeMenu == .settings ? "ellipsis.circle.fill" : "ellipsis.circle",
+                tint: viewModel.activeMenu == .settings ? palette.accent : palette.panelText,
+                diameter: 21
             ) {
-                openDevicePicker = nil
-                isSettingsMenuOpen.toggle()
+                viewModel.toggleMenu(.settings)
             }
-            .anchorPreference(key: SettingsAnchorPreferenceKey.self, value: .bounds) { [.settingsButton: $0] }
+            .accessibilityLabel(strings.settings)
+            .anchorPreference(key: PanelMenuAnchors.self, value: .bounds) { [.settings: $0] }
 
             Spacer(minLength: 0)
 
-            ZStack(alignment: .trailing) {
-                madeByHycLabel
-                    .opacity(viewModel.chargingPowerDisplay == nil ? 1 : 0)
-                    .allowsHitTesting(viewModel.chargingPowerDisplay == nil)
-
-                chargingPowerCapsule
-            }
+            PanelFooterStatus(viewModel: viewModel, strings: strings, colorScheme: colorScheme)
         }
         .frame(height: MonitorPanelLayout.footerHeight)
     }
+}
 
-    /// 连续三击清除本地偏好（隐藏彩蛋）
-    private var madeByHycLabel: some View {
-        Text("\"MADE BY HYC\"")
-            .font(.system(size: 9, weight: .bold))
-            .tracking(1.0)
-            .foregroundStyle(palette.secondaryText.opacity(0.4))
-            .contentShape(Rectangle())
-            .onTapGesture(count: 3) {
-                viewModel.resetAllStoredPreferences()
-            }
-    }
+private struct PanelFooterStatus: View {
+    let viewModel: SystemMonitorViewModel
+    let strings: MonitorStrings
+    let colorScheme: ColorScheme
 
-    @ViewBuilder
-    private var chargingPowerCapsule: some View {
+    var body: some View {
+        let palette = MonitorPalette.of(colorScheme)
         if let watts = viewModel.chargingPowerDisplay {
-            HStack(spacing: 0) {
+            HStack(spacing: 4) {
                 Text(strings.chargingPowerLabel)
                 Text(strings.chargingPowerValue(watts))
                     .monospacedDigit()
             }
-            .font(.system(size: 10, weight: .semibold))
-            .foregroundStyle(palette.batteryCharging)
-            .frame(width: MonitorPanelLayout.chargingPowerCapsuleContentWidth, alignment: .center)
-            // 原来外层 chrome 的 2pt 内边距也计入外径；改用选中表面后靠内容内边距保持 114×24。
-            .padding(.horizontal, 13)
-            .padding(.vertical, 6)
-            .background {
-                // 直接使用语言切换选中段的表面，不再套外层胶囊轨道框。
-                LanguageSelectedSurface(
-                    colorScheme: colorScheme,
-                    shape: MonitorTheme.capsuleShape
-                )
-            }
+            .font(.system(size: 9, weight: .semibold))
+            .foregroundStyle(palette.statusGreen)
+            .footerCapsuleFrame()
+            .background { CardSurface(shape: Capsule(style: .circular), colorScheme: colorScheme) }
             .allowsHitTesting(false)
+        } else {
+            // 连续三击清除本地偏好（隐藏彩蛋）
+            Text("\"MADE BY HYC\"")
+                .font(.system(size: 8, weight: .medium))
+                .tracking(1.0)
+                .foregroundStyle(palette.panelText.opacity(0.85))
+                .contentShape(Rectangle())
+                .onTapGesture(count: 3) {
+                    viewModel.resetAllStoredPreferences()
+                }
         }
     }
 }

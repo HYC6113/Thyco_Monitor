@@ -5,27 +5,64 @@ import Testing
 /// 测速失败排查的回归：传输超时晚于测量截止、瞬时连接错误可重试、代理冷启动延迟容忍。
 @Suite(.serialized)
 struct SpeedTestResilienceTests {
-    @Test func transferSessionTimeoutsOutlastMeasurementDeadline() {
-        let defaultConfig = SpeedTestEngine.transferSessionConfiguration(
-            from: SpeedTestEngine.sessionConfiguration(),
-            transferDuration: .seconds(10)
-        )
-        #expect(defaultConfig.timeoutIntervalForRequest >= 13)
-        #expect(defaultConfig.timeoutIntervalForResource >= 15)
+    @Test func transferSessionTimeoutsOutlastMeasurementDeadline() throws {
+        for seconds in [2, 10, 16] {
+            let config = SpeedTestEngine.transferSessionConfiguration(
+                from: SpeedTestEngine.sessionConfiguration(), transferDuration: .seconds(seconds)
+            )
+            #expect(config.timeoutIntervalForRequest == Double(max(8, seconds + 3)))
+            #expect(config.timeoutIntervalForResource == Double(max(12, seconds + 5)))
+        }
 
-        let shortConfig = SpeedTestEngine.transferSessionConfiguration(
-            from: SpeedTestEngine.sessionConfiguration(),
-            transferDuration: .seconds(2)
-        )
-        #expect(shortConfig.timeoutIntervalForRequest == 8)
-        #expect(shortConfig.timeoutIntervalForResource == 12)
+        let seed = propertySeed(0x71AE)
+        var rng = SeededGenerator(seed: seed)
+        for iteration in 0..<propertyCaseCount(0x71AE) {
+            let ms = rng.int(in: 1...120_000)
+            let seconds = Double(ms) / 1000
+            let session = URLSessionConfiguration.ephemeral
+            let request = rng.double(in: 1...160)
+            let resource = rng.double(in: 1...180)
+            session.timeoutIntervalForRequest = request
+            session.timeoutIntervalForResource = resource
+            let result = SpeedTestEngine.transferSessionConfiguration(from: session, transferDuration: .milliseconds(ms))
+            try #require(abs(result.timeoutIntervalForRequest - max(request, seconds + 3)) < 1e-9,
+                         "seed=\(seed) iteration=\(iteration) ms=\(ms) request=\(request)")
+            try #require(abs(result.timeoutIntervalForResource - max(resource, seconds + 5)) < 1e-9,
+                         "seed=\(seed) iteration=\(iteration) ms=\(ms) resource=\(resource)")
+        }
+    }
 
-        let longConfig = SpeedTestEngine.transferSessionConfiguration(
-            from: SpeedTestEngine.sessionConfiguration(),
-            transferDuration: .seconds(16)
-        )
-        #expect(longConfig.timeoutIntervalForRequest >= 19)
-        #expect(longConfig.timeoutIntervalForResource >= 21)
+    @Test func retryBudgetOnlyReopensAfterSuccessAndNeverAtDeadline() throws {
+        let transient: [URLError.Code] = [
+            .timedOut, .networkConnectionLost, .cannotConnectToHost, .cannotFindHost,
+            .dnsLookupFailed, .notConnectedToInternet, .resourceUnavailable
+        ]
+        let terminal: [Error] = [
+            URLError(.cancelled), URLError(.badURL), URLError(.secureConnectionFailed),
+            SpeedTestError.httpStatus(403), SpeedTestError.httpStatus(503)
+        ]
+        let deadline = ContinuousClock.now
+        let before = deadline.advanced(by: .nanoseconds(-1))
+        for first in transient {
+            for second in transient {
+                var retry = SpeedTestEngine.TransferRetry()
+                let initial = retry.consume(for: URLError(first), at: before, before: deadline)
+                let consecutive = retry.consume(for: URLError(second), at: before, before: deadline)
+                retry.succeeded()
+                let recovered = retry.consume(for: URLError(second), at: before, before: deadline)
+                try #require([initial, consecutive, recovered] == [true, false, true], "\(first), \(second)")
+            }
+            for time in [deadline, deadline.advanced(by: .nanoseconds(1))] {
+                var retry = SpeedTestEngine.TransferRetry()
+                let allowed = retry.consume(for: URLError(first), at: time, before: deadline)
+                try #require(!allowed, "late retry \(first)")
+            }
+        }
+        for error in terminal {
+            var retry = SpeedTestEngine.TransferRetry()
+            let allowed = retry.consume(for: error, at: before, before: deadline)
+            try #require(!allowed, "unexpected retry \(error)")
+        }
     }
 
     @Test func proxyLatencyProbeAllowsSlowFirstHandshake() async throws {

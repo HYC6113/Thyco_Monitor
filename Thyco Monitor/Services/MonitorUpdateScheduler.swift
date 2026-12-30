@@ -9,79 +9,94 @@ struct FastMetricsSample {
     let battery: BatterySnapshot
     /// 重置后的首个样本只为 CPU / 网络建立差分基线，这两项读数无效；其余指标正常可用。
     let isBaseline: Bool
-
-    nonisolated static func collect(isBaseline: Bool = false) -> FastMetricsSample {
-        FastMetricsSample(
-            hardware: HardwareMonitor.snapshot(),
-            network: NetworkMonitor.snapshot(),
-            cpu: CPUMonitor.snapshot(),
-            memory: MemoryMonitor.snapshot(),
-            battery: BatteryMonitor.snapshot(),
-            isBaseline: isBaseline
-        )
-    }
 }
 
-/// 指标轮询节拍。采样直接在各自的串行队列上完成，回调携带结果，主线程只负责写入界面状态。
-/// `DispatchSourceTimer` 的事件处理器本身串行，因此无需额外的重入保护。
+enum MonitorSample: Sendable {
+    case fast(FastMetricsSample)
+    case storage(StorageSnapshot)
+    case battery(BatterySnapshot)
+}
+
+/// 快采样与电源通知共享串行队列，较慢的存储读取独立运行。结果按各队列的采样顺序交付。
+@MainActor
 final class MonitorUpdateScheduler {
-    /// 内存 / CPU / 网络 / 硬件：1s，与活动监视器刷新节奏接近
-    private static let fastInterval: TimeInterval = 1.0
-    /// 存储：5s；电池同时响应 IOPS 通知，音频由 CoreAudio 属性监听驱动
-    private static let mediumInterval: TimeInterval = 5.0
-    /// 启动时立即采一次基线样本，CPU / 网络的首个有效差值在这段间隔后给出，而不是等满一秒。
-    private static let firstFastTickDelay: TimeInterval = 0.25
-
-    /// 拆成两条队列，避免存储采样阻塞快节拍
-    private let fastQueue = DispatchQueue(label: "com.thyco.monitor.scheduler.fast", qos: .utility)
-    private let mediumQueue = DispatchQueue(label: "com.thyco.monitor.scheduler.medium", qos: .utility)
-
+    // 系统服务按进程串行访问。重建调度器时不再为每个实例同时启动一批阻塞的系统调用。
+    private static let fastQueue = DispatchQueue(label: "com.thyco.monitor.scheduler.fast", qos: .utility)
+    private static let storageQueue = DispatchQueue(label: "com.thyco.monitor.scheduler.storage", qos: .utility)
+    private let batteryObserver = BatteryPowerSourceObserver()
+    private var firstSample: DispatchWorkItem?
     private var fastTimer: DispatchSourceTimer?
-    private var mediumTimer: DispatchSourceTimer?
+    private var powerChanges: DispatchSourceUserDataOr?
+    private var onSample: (@MainActor @Sendable (MonitorSample) -> Void)?
+    private var storageTimer: DispatchSourceTimer?
+    private var generation: UInt = 0
 
-    func start(
-        onFastTick: @escaping @Sendable (FastMetricsSample) -> Void,
-        onMediumTick: @escaping @Sendable (StorageSnapshot) -> Void
-    ) {
+    func start(onSample: @escaping @MainActor @Sendable (MonitorSample) -> Void) {
         stop()
-        // 与采样排在同一队列，确保上次已开始的采样结束后再重置差分基线，且先于首个节拍执行。
-        fastQueue.async {
-            CPUMonitor.resetBaseline()
-            NetworkMonitor.resetBaseline()
-            onFastTick(.collect(isBaseline: true))
+        self.onSample = onSample
+        let current = generation
+        let deliver: @Sendable (MonitorSample) -> Void = { [weak self] sample in
+            DispatchQueue.main.async {
+                guard let self, self.generation == current else { return }
+                self.onSample?(sample)
+            }
         }
-        fastTimer = makeTimer(on: fastQueue, interval: Self.fastInterval, initialDelay: Self.firstFastTickDelay) {
-            onFastTick(.collect())
-        }
-        mediumTimer = makeTimer(on: mediumQueue, interval: Self.mediumInterval, initialDelay: 0) {
-            onMediumTick(StorageMonitor.snapshot())
-        }
+
+        (firstSample, fastTimer) = Self.startFastTimer(on: Self.fastQueue, deliver: deliver)
+        // 同一批电源通知只要求一次最新读数，避免系统服务阻塞时积压大量采集任务。
+        let power = DispatchSource.makeUserDataOrSource(queue: Self.fastQueue)
+        power.setEventHandler { @Sendable in deliver(.battery(BatteryMonitor.snapshot())) }
+        power.activate()
+        powerChanges = power
+        batteryObserver.start { power.or(data: 1) }
+
+        let storage = DispatchSource.makeTimerSource(queue: Self.storageQueue)
+        storage.schedule(deadline: .now(), repeating: .seconds(5), leeway: .milliseconds(500))
+        storage.setEventHandler { @Sendable in deliver(.storage(StorageMonitor.snapshot())) }
+        storage.activate()
+        storageTimer = storage
     }
 
     func stop() {
+        generation &+= 1
+        onSample = nil
+        batteryObserver.stop()
+        powerChanges?.cancel()
+        powerChanges = nil
+        firstSample?.cancel()
+        firstSample = nil
         fastTimer?.cancel()
-        mediumTimer?.cancel()
+        storageTimer?.cancel()
         fastTimer = nil
-        mediumTimer = nil
+        storageTimer = nil
     }
 
-    deinit {
-        MainActor.assumeIsolated {
-            stop()
-        }
-    }
+    isolated deinit { stop() }
 
-    private func makeTimer(
+    /// 每次启动都拥有独立的差分基线与接口缓冲区。首采和定时回调只在同一串行队列调用此闭包。
+    nonisolated private static func startFastTimer(
         on queue: DispatchQueue,
-        interval: TimeInterval,
-        initialDelay: TimeInterval,
-        handler: @escaping @Sendable () -> Void
-    ) -> DispatchSourceTimer {
+        deliver: @escaping @Sendable (MonitorSample) -> Void
+    ) -> (DispatchWorkItem, DispatchSourceTimer) {
+        var cpu = CPUMonitor()
+        var network = NetworkMonitor()
+        var isBaseline = true
+        let sample = DispatchWorkItem {
+            deliver(.fast(FastMetricsSample(
+                hardware: HardwareMonitor.snapshot(),
+                network: network.snapshot(),
+                cpu: cpu.snapshot(),
+                memory: MemoryMonitor.snapshot(),
+                battery: BatteryMonitor.snapshot(),
+                isBaseline: isBaseline
+            )))
+            isBaseline = false
+        }
+        queue.async(execute: sample)
         let timer = DispatchSource.makeTimerSource(queue: queue)
-        // 默认零容差会阻止系统合并唤醒；给 10% 余量，刷新节奏肉眼无差别。
-        timer.schedule(deadline: .now() + initialDelay, repeating: interval, leeway: .milliseconds(Int(interval * 100)))
-        timer.setEventHandler(handler: handler)
-        timer.resume()
-        return timer
+        timer.schedule(deadline: .now() + .milliseconds(250), repeating: .seconds(1), leeway: .milliseconds(100))
+        timer.setEventHandler(handler: sample)
+        timer.activate()
+        return (sample, timer)
     }
 }

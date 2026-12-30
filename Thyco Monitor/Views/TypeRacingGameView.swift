@@ -10,7 +10,6 @@ struct TypeRacingGameView: View {
     @State private var engine = TypeRacingGameEngine()
     /// 仅在 `.playing` 阶段订阅，避免待开始/结束时仍以 60Hz 唤醒 SwiftUI。
     @State private var frameTimerCancellable: AnyCancellable?
-    @State private var frameClock = FrameClock()
 
     private var strings: MonitorStrings {
         MonitorStrings(language: language)
@@ -23,11 +22,9 @@ struct TypeRacingGameView: View {
             panelChrome
 
             VStack(spacing: 0) {
-                TypeRacingHeaderView(
-                    strings: strings,
-                    onClose: onClose,
-                    onClearSavedData: { engine.clearLocalSavedData() }
-                )
+                CompanionHeader(style: .game, strings: strings, onClose: onClose, onClear: engine.clearLocalSavedData) {
+                    EmptyView()
+                }
                 TypeRacingPlaygroundView(engine: engine, isDark: isDark, strings: strings)
                     .padding(.horizontal, TypeRacingWindowLayout.outerPadding)
                     .padding(.bottom, TypeRacingWindowLayout.outerPadding)
@@ -53,8 +50,7 @@ struct TypeRacingGameView: View {
                 .offset(y: TypeRacingWindowLayout.panelHeaderHeight)
         }
         .onAppear {
-            engine.prepare(language: language)
-            frameClock.last = Date()
+            engine.prepare()
             syncFrameTimer(for: engine.phase)
         }
         .onChange(of: engine.phase) { _, phase in
@@ -73,13 +69,13 @@ struct TypeRacingGameView: View {
         frameTimerCancellable = nil
         guard phase == .playing else { return }
 
-        frameClock.last = Date()
+        var last = ProcessInfo.processInfo.systemUptime
         frameTimerCancellable = Timer.publish(every: 1.0 / 60.0, on: .main, in: .common)
             .autoconnect()
-            .sink { now in
-                let last = frameClock.last
-                frameClock.last = now
-                engine.tick(delta: now.timeIntervalSince(last))
+            .sink { [engine] _ in
+                let now = ProcessInfo.processInfo.systemUptime
+                engine.tick(delta: now - last)
+                last = now
             }
     }
 
@@ -111,122 +107,6 @@ struct TypeRacingGameView: View {
             return
         }
         engine.handleInput(text)
-    }
-}
-
-// MARK: - Header
-
-private struct TypeRacingHeaderView: View {
-    let strings: MonitorStrings
-    let onClose: () -> Void
-    let onClearSavedData: () -> Void
-
-    @State private var isEscCapsuleHovering = false
-    @State private var isClearDataHovering = false
-
-    private static let headerCapsuleHeight: CGFloat = 20
-    private static let headerCapsuleStroke: CGFloat = 0.5
-
-    var body: some View {
-        HStack(alignment: .center, spacing: 8) {
-            exitHintBar
-            PanelWindowDragArea()
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            clearSavedDataControl
-        }
-        .padding(.top, TypeRacingWindowLayout.panelHeaderTopInset)
-        .padding(.horizontal, 14)
-        .frame(height: TypeRacingWindowLayout.panelHeaderHeight, alignment: .top)
-        .frame(maxWidth: .infinity)
-    }
-
-    private var exitHintBar: some View {
-        HStack(spacing: 4) {
-            escExitCapsule
-            Text(strings.typeRacingExitSuffix)
-                .font(TypeRacingPixelStyle.font(size: 10))
-                .foregroundStyle(TypeRacingPixelStyle.screenGlowSoft.opacity(0.75))
-        }
-    }
-
-    private var escExitCapsule: some View {
-        Button(action: onClose) {
-            Text(strings.cleanModeExitKey)
-                .font(TypeRacingPixelStyle.font(size: 11))
-                .foregroundStyle(
-                    TypeRacingPixelStyle.screenGlowSoft.opacity(isEscCapsuleHovering ? 1 : 0.9)
-                )
-                .frame(height: Self.headerCapsuleHeight)
-                .padding(.horizontal, 8)
-                .background(
-                    Capsule(style: .continuous)
-                        .fill(TypeRacingPixelStyle.screenGlowSoft.opacity(isEscCapsuleHovering ? 0.18 : 0.1))
-                )
-                .overlay(
-                    Capsule(style: .continuous)
-                        .strokeBorder(
-                            TypeRacingPixelStyle.screenGlowSoft.opacity(isEscCapsuleHovering ? 0.55 : 0.4),
-                            lineWidth: Self.headerCapsuleStroke
-                        )
-                )
-        }
-        .buttonStyle(.plain)
-        .frame(height: Self.headerCapsuleHeight)
-        .contentShape(Capsule())
-        .onHover { isEscCapsuleHovering = $0 }
-    }
-
-    private var clearSavedDataControl: some View {
-        HStack(spacing: 6) {
-            if isClearDataHovering {
-                Text(strings.typeRacingClearSavedData)
-                    .font(TypeRacingPixelStyle.font(size: 10))
-                    .foregroundStyle(TypeRacingPixelStyle.screenGlowSoft.opacity(0.82))
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .transition(.opacity)
-            }
-            clearSavedDataCapsule
-        }
-        .animation(.easeOut(duration: 0.15), value: isClearDataHovering)
-        .onHover { isClearDataHovering = $0 }
-    }
-
-    private var clearSavedDataCapsule: some View {
-        Button(action: onClearSavedData) {
-            Image(systemName: CompanionPanelSymbols.clearData)
-                .symbolRenderingMode(.hierarchical)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(
-                    clearDataIconPrimary,
-                    clearDataIconSecondary
-                )
-                .imageScale(.medium)
-                .frame(width: 28, height: Self.headerCapsuleHeight)
-                .background(
-                    Capsule(style: .continuous)
-                        .fill(TypeRacingPixelStyle.screenGlowSoft.opacity(isClearDataHovering ? 0.16 : 0.09))
-                )
-                .overlay(
-                    Capsule(style: .continuous)
-                        .strokeBorder(
-                            TypeRacingPixelStyle.screenGlowSoft.opacity(isClearDataHovering ? 0.48 : 0.34),
-                            lineWidth: Self.headerCapsuleStroke
-                        )
-                )
-        }
-        .buttonStyle(.plain)
-        .frame(height: Self.headerCapsuleHeight)
-        .contentShape(Capsule())
-        .accessibilityLabel(strings.typeRacingClearSavedData)
-    }
-
-    private var clearDataIconPrimary: Color {
-        TypeRacingPixelStyle.screenGlowSoft.opacity(isClearDataHovering ? 0.95 : 0.82)
-    }
-
-    private var clearDataIconSecondary: Color {
-        TypeRacingPixelStyle.screenGlowSoft.opacity(isClearDataHovering ? 0.55 : 0.42)
     }
 }
 
@@ -318,22 +198,17 @@ private struct TypeRacingStageView: View {
     private var gameStagePlayfield: some View {
         let screenBG = isDark ? TypeRacingPixelStyle.screenBGDark : TypeRacingPixelStyle.screenBG
 
-        return ZStack {
-            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                .fill(screenBG)
-                .padding(6)
-
-            TypeRacingCircuitView(engine: engine, isDark: isDark)
-                .padding(6)
-
-            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                .fill(Color.clear)
-                .overlay { scanlineOverlay }
-                .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-                .padding(6)
-                .allowsHitTesting(false)
+        let shape = RoundedRectangle(cornerRadius: 5, style: .continuous)
+        return GeometryReader { geometry in
+            let circuit = TypeRacingCircuitTrack(size: geometry.size)
+            ZStack {
+                shape.fill(screenBG)
+                Canvas { context, _ in TypeRacingPixelRenderer.drawCircuit(circuit, in: context) }
+                TypeRacingCars(engine: engine, circuit: circuit, isDark: isDark)
+                scanlineOverlay.clipShape(shape).allowsHitTesting(false)
+            }
         }
-        .drawingGroup()
+        .padding(6)
     }
 
     private var scanlineOverlay: some View {
@@ -355,13 +230,7 @@ private struct TypeRacingStageView: View {
             )
 
             // 扫描线：逐行压暗，复古 CRT 行栅
-            let step: CGFloat = 3
-            var y: CGFloat = 0
-            while y < size.height {
-                let line = CGRect(x: 0, y: y, width: size.width, height: 1.4)
-                context.fill(Path(line), with: .color(TypeRacingPixelStyle.scanline.opacity(0.5)))
-                y += step
-            }
+            TypeRacingPixelRenderer.drawScanlines(context: context, size: size, opacity: 0.5)
 
             // 暗角（晕影）：四周压暗，模拟显像管玻璃边缘
             context.fill(
@@ -461,24 +330,17 @@ private struct TypeRacingStageView: View {
     }
 }
 
-private struct TypeRacingCircuitView: View {
+private struct TypeRacingCars: View {
     let engine: TypeRacingGameEngine
+    let circuit: TypeRacingCircuitTrack
     let isDark: Bool
 
     var body: some View {
-        let runnerPhase = engine.runnerTrackPhase
-        let chaserPhase = engine.chaserTrackPhase
-        Canvas { context, size in
-            TypeRacingPixelRenderer.drawCircuit(
-                context: context,
-                size: size,
-                runnerPhase: runnerPhase,
-                chaserPhase: chaserPhase,
-                runnerColor: TypeRacingPixelStyle.runnerColor(isDark: isDark),
-                chaserColor: TypeRacingPixelStyle.chaserColor(isDark: isDark)
-            )
+        let runner = engine.runnerTrackPhase
+        let chaser = engine.chaserTrackPhase
+        Canvas { context, _ in
+            TypeRacingPixelRenderer.drawCars(circuit, in: context, runner: runner, chaser: chaser, isDark: isDark)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
@@ -548,13 +410,7 @@ private struct TypeRacingTypingLaneView: View {
 
     private var laneScanlineOverlay: some View {
         Canvas { context, size in
-            let step: CGFloat = 3
-            var y: CGFloat = 0
-            while y < size.height {
-                let line = CGRect(x: 0, y: y, width: size.width, height: 1.4)
-                context.fill(Path(line), with: .color(TypeRacingPixelStyle.scanline.opacity(0.45)))
-                y += step
-            }
+            TypeRacingPixelRenderer.drawScanlines(context: context, size: size, opacity: 0.45)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -569,15 +425,7 @@ private struct TypeRacingTypingTrackView: View {
         let offset = engine.streamOffset
         // 等价于旧实现逐字形 floor(baseX - streamOffset)：floor(baseX - s) = floor(baseX) - ceil(s - frac(baseX))。
         let pixelOffset = (offset - engine.streamBaseFraction).rounded(.up)
-        let glyphs = engine.visibleGlyphItems().map { item in
-            RenderedGlyph(
-                id: item.index,
-                character: item.character,
-                state: item.state,
-                x: item.baseX.rounded(.down)
-            )
-        }
-        TypeRacingGlyphStripView(glyphs: glyphs, isDark: isDark, wrongFlash: engine.wrongFlash)
+        TypeRacingGlyphStripView(glyphs: engine.visibleGlyphItems(), isDark: isDark, wrongFlash: engine.wrongFlash)
             .equatable()
             .offset(x: -pixelOffset)
             .frame(
@@ -589,27 +437,21 @@ private struct TypeRacingTypingTrackView: View {
     }
 }
 
-private struct RenderedGlyph: Identifiable, Equatable {
-    let id: Int
-    let character: Character
-    let state: TypeRacingCharState
-    let x: CGFloat
-}
-
 private struct TypeRacingGlyphStripView: View, Equatable {
-    let glyphs: [RenderedGlyph]
+    let glyphs: TypeRacingGlyphs
     let isDark: Bool
     let wrongFlash: Bool
 
     var body: some View {
         ZStack(alignment: .topLeading) {
             ForEach(glyphs) { item in
+                let style = glyphStyle(item.state)
                 Text(String(item.character))
                     .font(TypeRacingPixelStyle.font(size: 22))
-                    .foregroundStyle(color(for: item.state))
-                    .shadow(color: glowColor(for: item.state), radius: glowRadius(for: item.state))
-                    .shadow(color: glowColor(for: item.state).opacity(0.5), radius: glowRadius(for: item.state) * 2)
-                    .position(x: item.x, y: TypeRacingGameEngine.laneHeight / 2)
+                    .foregroundStyle(style.text)
+                    .shadow(color: style.glow, radius: style.radius)
+                    .shadow(color: style.glow.opacity(0.5), radius: style.radius * 2)
+                    .position(x: item.baseX.rounded(.down), y: TypeRacingGameEngine.laneHeight / 2)
             }
         }
         .frame(
@@ -619,47 +461,15 @@ private struct TypeRacingGlyphStripView: View, Equatable {
         )
     }
 
-    private func color(for state: TypeRacingCharState) -> Color {
+    private func glyphStyle(_ state: TypeRacingCharState) -> (text: Color, glow: Color, radius: CGFloat) {
+        typealias Pixel = TypeRacingPixelStyle
         switch state {
-        case .typed:
-            return TypeRacingPixelStyle.doneText(isDark: isDark)
-        case .pending:
-            return TypeRacingPixelStyle.pendingText(isDark: isDark)
-        case .current:
-            if wrongFlash {
-                return TypeRacingPixelStyle.danger
-            }
-            return TypeRacingPixelStyle.textCurrent
+        case .typed: return (Pixel.doneText(isDark: isDark), .clear, 0)
+        case .pending: return (Pixel.pendingText(isDark: isDark), Pixel.screenGlow.opacity(0.35), 1.5)
+        case .current where wrongFlash: return (Pixel.danger, Pixel.danger.opacity(0.7), 3)
+        case .current: return (Pixel.textCurrent, Pixel.screenGlow.opacity(0.85), 3)
         }
     }
-
-    private func glowColor(for state: TypeRacingCharState) -> Color {
-        switch state {
-        case .typed:
-            return .clear
-        case .pending:
-            return TypeRacingPixelStyle.screenGlow.opacity(0.35)
-        case .current:
-            return wrongFlash
-                ? TypeRacingPixelStyle.danger.opacity(0.7)
-                : TypeRacingPixelStyle.screenGlow.opacity(0.85)
-        }
-    }
-
-    private func glowRadius(for state: TypeRacingCharState) -> CGFloat {
-        switch state {
-        case .typed: return 0
-        case .pending: return 1.5
-        case .current: return 3
-        }
-    }
-}
-
-// MARK: - 帧计时容器
-
-/// 引用类型的帧计时基准：更新其属性不会触发 SwiftUI 视图失效。
-private final class FrameClock {
-    var last = Date()
 }
 
 // MARK: - Key capture

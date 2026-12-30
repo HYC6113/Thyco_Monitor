@@ -7,23 +7,14 @@ enum TypeRacingPhase: Equatable {
     case caught
 }
 
-enum TypeRacingCharState: Equatable {
+nonisolated enum TypeRacingCharState: Equatable {
     case typed
     case current
     case pending
 }
 
-struct TypeRacingVisibleChar: Identifiable, Equatable {
-    let index: Int
-    let character: Character
-    let x: CGFloat
-    let state: TypeRacingCharState
-
-    var id: Int { index }
-}
-
 /// 打字带光栅化所需的稳定字形描述：`baseX` 不含滚动偏移，因此只有可见范围或状态变化时才需要重建。
-struct TypeRacingGlyphItem: Identifiable, Equatable {
+nonisolated struct TypeRacingGlyphItem: Identifiable, Equatable {
     let index: Int
     let character: Character
     let baseX: CGFloat
@@ -32,18 +23,39 @@ struct TypeRacingGlyphItem: Identifiable, Equatable {
     var id: Int { index }
 }
 
+/// 持有字符流的写时复制快照。滚动时只更新边界，SwiftUI 需要某个字形时才计算其位置。
+nonisolated struct TypeRacingGlyphs: RandomAccessCollection, Equatable {
+    let text: ArraySlice<Character>
+    let cursor: Int
+    let origin: CGFloat
+    var startIndex: Int { text.startIndex }
+    var endIndex: Int { text.endIndex }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.startIndex == rhs.startIndex && lhs.origin == rhs.origin
+            && lhs.cursor == rhs.cursor && lhs.text == rhs.text
+    }
+
+    subscript(index: Int) -> TypeRacingGlyphItem {
+        let state: TypeRacingCharState = index < cursor ? .typed : (index == cursor ? .current : .pending)
+        let x = origin + CGFloat(index) * TypeRacingGameEngine.charWidth
+        return TypeRacingGlyphItem(index: index, character: text[index], baseX: x, state: state)
+    }
+}
+
 @MainActor
 @Observable
 final class TypeRacingGameEngine {
-    static let charWidth: CGFloat = 14
+    nonisolated static let charWidth: CGFloat = 14
     static let catchLineX: CGFloat = 24
     static let laneHeight: CGFloat = 60
     /// 开局时追车落后玩家的小数圈比例（赛道长度的六分之一）
     static let startTrackGapFraction: CGFloat = 1 / 6
 
     private(set) var phase: TypeRacingPhase = .ready
-    private(set) var distanceMeters: Int = 0
-    private(set) var scrollSpeed: CGFloat = 28
+    /// 沿用原来 60 Hz 时的计分尺度。累计后取整，避免逐帧舍入或压缩字符流影响成绩。
+    var distanceMeters: Int { Int((elapsed * 60).rounded()) + correctCharacters * 2 }
+    private var correctCharacters = 0
     private(set) var streamOffset: CGFloat = 0
     private(set) var streamText: [Character] = []
     private(set) var streamIndex = 0
@@ -76,8 +88,8 @@ final class TypeRacingGameEngine {
 
     private var laneWidth: CGFloat = 500
     private var streamStartX: CGFloat = 360
-    private var language: AppLanguage = .eng
     private var elapsed: TimeInterval = 0
+    private var elapsedError: TimeInterval = 0
     private var wrongFlashTask: Task<Void, Never>?
 
     private let baseScrollSpeed: CGFloat = 28
@@ -97,14 +109,13 @@ final class TypeRacingGameEngine {
         }
     }
 
-    func prepare(language: AppLanguage) {
-        self.language = language
+    func prepare() {
         bestDistanceMeters = TypeRacingHighScoreStore.best()
-        resetToReady()
+        reset(to: .ready)
     }
 
     func restart() {
-        startRun()
+        reset(to: .playing)
     }
 
     /// 清除 UserDefaults 中的游戏本地记录（如最佳里程）
@@ -123,11 +134,14 @@ final class TypeRacingGameEngine {
     func tick(delta: TimeInterval) {
         guard phase == .playing, delta > 0, delta < 0.5 else { return }
 
-        elapsed += delta
-        scrollSpeed = currentScrollSpeed(at: elapsed)
-        streamOffset += scrollSpeed * CGFloat(delta)
-        roadTravel += scrollSpeed * CGFloat(delta)
-        distanceMeters += max(1, Int(scrollSpeed * CGFloat(delta) * 0.11))
+        // Kahan 补偿求和，减少高刷新率下累计时间略低于半米取整边界的误差。
+        let corrected = delta - elapsedError
+        let next = elapsed + corrected
+        elapsedError = (next - elapsed) - corrected
+        elapsed = next
+        let travel = currentScrollSpeed(at: elapsed) * CGFloat(delta)
+        streamOffset += travel
+        roadTravel += travel
 
         advanceSmoothedHeadroom(delta: delta)
         ensureStreamBuffer()
@@ -146,7 +160,7 @@ final class TypeRacingGameEngine {
 
         switch phase {
         case .ready:
-            if input == " " { startRun() }
+            if input == " " { restart() }
         case .playing:
             guard TypeRacingTextFactory.isTypingCharacter(input) else { return }
             guard streamIndex < streamText.count else { return }
@@ -154,15 +168,13 @@ final class TypeRacingGameEngine {
 
             if input == expected {
                 streamIndex += 1
-                distanceMeters += 2
+                correctCharacters += 1
                 advanceSmoothedHeadroom(delta: 1.0 / 60.0)
                 ensureStreamBuffer()
                 checkCaught()
             } else {
                 // 已通过 isTypingCharacter 过滤，此处必为可打印字符（非换行）。
                 triggerWrongFlash()
-                scrollSpeed = min(maxScrollSpeed, scrollSpeed + 2)
-                checkCaught()
             }
         case .caught:
             if input == " " || input == "\n" {
@@ -171,65 +183,35 @@ final class TypeRacingGameEngine {
         }
     }
 
-    /// 每帧调用：x 随下标单调递增，从左缘外第一个字符算起，越过右缘即停。
-    func visibleCharacters() -> [TypeRacingVisibleChar] {
-        visibleGlyphItems().map { item in
-            TypeRacingVisibleChar(
-                index: item.index,
-                character: item.character,
-                x: item.baseX - streamOffset,
-                state: item.state
-            )
-        }
-    }
-
-    /// 与 `visibleCharacters()` 同一可见范围，但保留不随每帧滚动的基准位置。
-    func visibleGlyphItems() -> [TypeRacingGlyphItem] {
-        let firstIndex = max(0, Int(((streamOffset - streamStartX) / Self.charWidth).rounded(.down)))
-        guard firstIndex < streamText.count else { return [] }
-
-        var chars: [TypeRacingGlyphItem] = []
-        chars.reserveCapacity(80)
-
-        for i in firstIndex..<streamText.count {
-            let baseX = streamStartX + CGFloat(i) * Self.charWidth
-            let x = baseX - streamOffset
-            if x >= laneWidth + Self.charWidth * 2 { break }
-            guard x > -Self.charWidth else { continue }
-
-            let state: TypeRacingCharState = i < streamIndex ? .typed : (i == streamIndex ? .current : .pending)
-            chars.append(TypeRacingGlyphItem(index: i, character: streamText[i], baseX: baseX, state: state))
-        }
-        return chars
+    /// x ∈ (-字符宽度, 轨道宽度 + 两个字符宽度)，两个边界均不包含。
+    func visibleGlyphItems() -> TypeRacingGlyphs {
+        let text = streamText
+        let origin = streamStartX
+        let offset = streamOffset
+        let width = Self.charWidth
+        // 反推下标时加减顺序与绘制不同，恰好贴边可能相差一个字符。两端各多取一格，再按绘制坐标裁切。
+        func x(_ index: Int) -> CGFloat { origin + CGFloat(index) * width - offset }
+        var left = min(text.count, max(0, Int(floor((offset - origin) / width)) - 1))
+        var right = min(text.count, Int(ceil((offset - origin + laneWidth + 2 * width) / width)) + 1)
+        while left < right, x(left) <= -width { left += 1 }
+        while left < right, x(right - 1) >= laneWidth + 2 * width { right -= 1 }
+        let range = left..<right
+        return TypeRacingGlyphs(text: text[range], cursor: min(streamIndex, range.upperBound), origin: origin)
     }
 
     // MARK: - Private
 
-    private func resetToReady() {
-        phase = .ready
-        distanceMeters = 0
-        scrollSpeed = baseScrollSpeed
+    private func reset(to phase: TypeRacingPhase) {
+        teardown()
+        self.phase = phase
         elapsed = 0
+        elapsedError = 0
+        correctCharacters = 0
         streamOffset = 0
-        streamText = []
-        streamIndex = 0
-        wrongFlash = false
         roadTravel = 0
-        syncSmoothedHeadroomToTarget()
-        resetStream()
-    }
-
-    private func startRun() {
-        phase = .playing
-        distanceMeters = 0
-        scrollSpeed = baseScrollSpeed
-        elapsed = 0
         streamIndex = 0
-        streamOffset = 0
-        wrongFlash = false
-        roadTravel = 0
-        syncSmoothedHeadroomToTarget()
-        resetStream()
+        streamText = Array(TypeRacingTextFactory.initialStream())
+        smoothedHeadroom = targetTypingHeadroom
     }
 
     private func endRun() {
@@ -262,10 +244,6 @@ final class TypeRacingGameEngine {
         }
     }
 
-    private func syncSmoothedHeadroomToTarget() {
-        smoothedHeadroom = targetTypingHeadroom
-    }
-
     private func advanceSmoothedHeadroom(delta: TimeInterval) {
         guard phase == .playing, delta > 0 else { return }
         let target = targetTypingHeadroom
@@ -291,11 +269,6 @@ final class TypeRacingGameEngine {
             guard !Task.isCancelled else { return }
             wrongFlash = false
         }
-    }
-
-    private func resetStream() {
-        streamText = Array(TypeRacingTextFactory.initialStream())
-        streamIndex = 0
     }
 
     /// 保证未打字符缓冲不少于 `minStreamLength`，不足时持续补足。

@@ -62,7 +62,7 @@ struct FormattingPropertyTests {
         ]
 
         for decimals in 0...3 {
-            var values = boundaries + (0..<100).map { _ in rng.uint64Value() }
+            var values = boundaries + (0..<count).map { _ in rng.uint64Value() }
             values.sort()
             var previous = -Double.infinity
             for value in values {

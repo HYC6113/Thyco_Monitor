@@ -35,6 +35,65 @@ struct SpeedTestLifecycleTests {
     }
 
     @MainActor
+    @Test func abandoningModelCancelsEveryOutstandingRequest() async throws {
+        let counters = PendingDirectoryURLProtocol.counters
+        for startRun in [false, true] {
+            counters.reset()
+            let engine = SpeedTestEngine(makeSessionConfiguration: {
+                let config = URLSessionConfiguration.ephemeral
+                config.protocolClasses = [PendingDirectoryURLProtocol.self]
+                return config
+            })
+            var owner: SpeedTestModel? = SpeedTestModel(engine: engine) { nil }
+            weak var released: SpeedTestModel?
+            released = owner
+            owner?.prepare()
+            if startRun { owner?.toggle() }
+            try await waitUntil(timeout: .seconds(2)) { counters.started > 0 }
+            owner = nil
+            defer { released?.shutdown() }
+            try await waitUntil(timeout: .seconds(2)) {
+                released == nil && counters.stopped == counters.started
+            }
+            #expect(released == nil, "startedRun=\(startRun)")
+            #expect(counters.stopped == counters.started, "startedRun=\(startRun)")
+        }
+    }
+
+    @Test func stoppedTransferRejectsLateBytesFromConcurrentCallbacks() throws {
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let task = session.dataTask(with: URL(string: "https://speed-test.invalid/late")!)
+        let seed = propertySeed(0xD0A1)
+        var rng = SeededGenerator(seed: seed)
+        let count = min(250, propertyCaseCount(0xD0A1))
+        for iteration in 0..<count {
+            let direction: SpeedTestTransfer.Direction = rng.bool() ? .upload : .download
+            let now = ContinuousClock.now
+            let transfer = SpeedTestTransfer(direction: direction, measurementStart: now, deadline: now + .seconds(60))
+            let stopAt = rng.int(in: 0...15)
+            let send: @Sendable (Int) -> Void = { size in
+                transfer.urlSession(session, dataTask: task, didReceive: Data(count: size))
+                transfer.urlSession(session, task: task, didSendBodyData: Int64(size), totalBytesSent: 0,
+                                    totalBytesExpectedToSend: 0)
+            }
+            send(1)
+            DispatchQueue.concurrentPerform(iterations: 16) { i in
+                if i == stopAt { transfer.stop() } else { send(i + 1) }
+            }
+            let stopped = transfer.snapshot()
+            DispatchQueue.concurrentPerform(iterations: 16) { i in
+                if i.isMultiple(of: 3) { transfer.stop() }
+                send(i + 1)
+            }
+            let end = transfer.snapshot()
+            try #require(stopped.totalBytes >= 1 && stopped.totalBytes == stopped.measuredBytes)
+            try #require(end.totalBytes == stopped.totalBytes && end.measuredBytes == stopped.measuredBytes,
+                         "seed=\(seed) iteration=\(iteration) stopAt=\(stopAt)")
+        }
+    }
+
+    @MainActor
     private func waitUntil(
         timeout: Duration,
         _ condition: () -> Bool

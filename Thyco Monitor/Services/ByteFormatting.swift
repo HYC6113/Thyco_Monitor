@@ -13,7 +13,7 @@ nonisolated enum ByteFormatting {
         (1_000, "KB/s")
     ]
 
-    nonisolated static func formatBytes(_ bytes: UInt64, decimals: Int = 1) -> String {
+    static func formatBytes(_ bytes: UInt64, decimals: Int = 1) -> String {
         let value = Double(bytes)
         guard value >= 1_024 else { return "\(bytes) B" }
 
@@ -28,7 +28,7 @@ nonisolated enum ByteFormatting {
         return String(format: "%.\(decimals)f %@", scaled, byteUnits[unitIndex].name)
     }
 
-    nonisolated static func formatBytesPerSecond(_ bytesPerSecond: Double) -> String {
+    static func formatBytesPerSecond(_ bytesPerSecond: Double) -> String {
         let absValue = abs(bytesPerSecond)
         guard absValue >= 1_000 else {
             return String(format: "%@%.1f KB/s", signPrefix(bytesPerSecond), absValue / 1_000)
@@ -43,26 +43,29 @@ nonisolated enum ByteFormatting {
         return String(format: "%@%.1f %@", signPrefix(bytesPerSecond), abs(scaled), rateUnits[unitIndex].name)
     }
 
-    nonisolated private static func signPrefix(_ value: Double) -> String {
+    private static func signPrefix(_ value: Double) -> String {
         value < 0 ? "-" : ""
     }
 
     /// 磁盘容量展示（1000 进制，与系统设置 / 柠檬清理一致）
-    nonisolated static func formatDecimalGB(_ bytes: UInt64) -> String {
-        let gb = Int((Double(bytes) / 1_000_000_000).rounded())
-        return "\(gb) GB"
+    static func decimalGBValue(_ bytes: UInt64) -> String {
+        String(Int((Double(bytes) / 1_000_000_000).rounded()))
     }
 
-    nonisolated static func formatTemperature(_ celsius: Double?) -> String {
+    static func formatDecimalGB(_ bytes: UInt64) -> String {
+        "\(decimalGBValue(bytes)) GB"
+    }
+
+    static func formatTemperature(_ celsius: Double?) -> String {
         guard let celsius else { return "—" }
         return String(format: "%.0f", celsius)
     }
 
-    nonisolated static func formatPercent(_ value: Double) -> String {
+    static func formatPercent(_ value: Double) -> String {
         String(format: "%.0f", value)
     }
 
-    nonisolated static func formatRPM(_ rpm: Int?) -> String {
+    static func formatRPM(_ rpm: Int?) -> String {
         guard let rpm else { return "—" }
         return "\(rpm)"
     }

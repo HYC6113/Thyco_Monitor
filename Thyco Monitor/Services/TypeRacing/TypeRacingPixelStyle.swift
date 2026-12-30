@@ -55,28 +55,17 @@ enum TypeRacingPixelStyle {
 }
 
 enum TypeRacingPixelRenderer {
-    private static var cachedCircuit: TypeRacingCircuitTrack?
-    private static var cachedCircuitSize: CGSize = .zero
-
-    static func drawCircuit(
-        context: GraphicsContext,
-        size: CGSize,
-        runnerPhase: CGFloat,
-        chaserPhase: CGFloat,
-        runnerColor: Color,
-        chaserColor: Color
-    ) {
-        let circuit: TypeRacingCircuitTrack
-        if let cached = cachedCircuit, cachedCircuitSize == size {
-            circuit = cached
-        } else {
-            circuit = TypeRacingCircuitTrack(size: size)
-            cachedCircuit = circuit
-            cachedCircuitSize = size
+    static func drawScanlines(context: GraphicsContext, size: CGSize, opacity: Double) {
+        let color = TypeRacingPixelStyle.scanline.opacity(opacity)
+        var lines = Path()
+        for y in stride(from: CGFloat.zero, to: size.height, by: 3) {
+            lines.addRect(CGRect(x: 0, y: y, width: size.width, height: 1.4))
         }
+        context.fill(lines, with: .color(color))
+    }
 
+    static func drawCircuit(_ circuit: TypeRacingCircuitTrack, in context: GraphicsContext) {
         let trackPath = circuit.trackPath
-
         // 磷光余辉：先描一圈柔和宽光晕，再叠清晰亮线
         context.stroke(
             trackPath,
@@ -88,19 +77,14 @@ enum TypeRacingPixelRenderer {
             with: .color(TypeRacingPixelStyle.screenGlowSoft.opacity(0.7)),
             style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round)
         )
+    }
 
-        drawCarDot(
-            context: context,
-            at: circuit.point(at: chaserPhase),
-            color: chaserColor,
-            radius: TypeRacingPixelStyle.carDotRadius
-        )
-        drawCarDot(
-            context: context,
-            at: circuit.point(at: runnerPhase),
-            color: runnerColor,
-            radius: TypeRacingPixelStyle.carDotRadius + 0.5
-        )
+    static func drawCars(_ circuit: TypeRacingCircuitTrack, in context: GraphicsContext,
+                         runner: CGFloat, chaser: CGFloat, isDark: Bool) {
+        drawCarDot(context: context, at: circuit.point(at: chaser),
+                   color: TypeRacingPixelStyle.chaserColor(isDark: isDark), radius: TypeRacingPixelStyle.carDotRadius)
+        drawCarDot(context: context, at: circuit.point(at: runner),
+                   color: TypeRacingPixelStyle.runnerColor(isDark: isDark), radius: TypeRacingPixelStyle.carDotRadius + 0.5)
     }
 
     private static func drawCarDot(
@@ -109,20 +93,8 @@ enum TypeRacingPixelRenderer {
         color: Color,
         radius: CGFloat
     ) {
-        let outer = CGRect(
-            x: center.x - radius,
-            y: center.y - radius,
-            width: radius * 2,
-            height: radius * 2
-        )
-        // 光点外晕
-        let haloRadius = radius + 4
-        let halo = CGRect(
-            x: center.x - haloRadius,
-            y: center.y - haloRadius,
-            width: haloRadius * 2,
-            height: haloRadius * 2
-        )
+        let outer = CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
+        let halo = outer.insetBy(dx: -4, dy: -4)
         context.fill(Path(ellipseIn: halo), with: .color(color.opacity(0.22)))
         context.fill(Path(ellipseIn: outer), with: .color(color))
         context.stroke(

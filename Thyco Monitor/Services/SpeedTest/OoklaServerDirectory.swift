@@ -118,12 +118,8 @@ nonisolated enum OoklaServerDirectory {
         if usesProxyRoute || httpsRecords(nearest).contains(where: isHongKong) {
             hongKong = []
         } else {
-            do {
-                hongKong = try await fetch(hongKongURL, session: session)
-            } catch {
-                try Task.checkCancellation()
-                hongKong = []
-            }
+            // 此时最近目录没有可用香港节点。保留查询失败原因，避免将超时缓存为空目录。
+            hongKong = try await fetch(hongKongURL, session: session)
         }
         return candidates(
             nearest: nearest,

@@ -30,14 +30,15 @@ struct SamplingPropertyTests {
                 nice: current.nice
             )
 
-            let idleDelta = UInt64(current.idle &- previous.idle)
-            let totalDelta = UInt64(current.user &- previous.user)
-                + UInt64(current.system &- previous.system)
-                + idleDelta
-                + UInt64(current.nice &- previous.nice)
-            let expected = totalDelta > 0
-                ? (1 - Double(idleDelta) / Double(totalDelta)) * 100
-                : 0
+            // 用有符号整数和模运算作独立参照，先算忙碌时间，避免重复被测的 &- 和 1 - idle / total。
+            func delta(_ after: UInt32, _ before: UInt32) -> Int64 {
+                let modulus: Int64 = 1 << 32
+                return (Int64(after) - Int64(before) + modulus) % modulus
+            }
+            let busy = delta(current.user, previous.user) + delta(current.system, previous.system)
+                + delta(current.nice, previous.nice)
+            let total = busy + delta(current.idle, previous.idle)
+            let expected = total == 0 ? 0 : Double(100 * busy) / Double(total)
 
             #expect(baseline == 0, "seed=\(seed) iteration=\(iteration)")
             #expect(usage.isFinite && (0...100).contains(usage), "seed=\(seed) iteration=\(iteration) usage=\(usage)")
@@ -209,6 +210,30 @@ struct SamplingPropertyTests {
         }
     }
 
+    @Test func shortInterfaceMessageCannotBorrowBytesFromItsNeighbor() throws {
+        // 缓冲区足够长，但当前消息的声明长度容不下结构体。不能读到下一条合法消息里。
+        let packet = makeInterfaceMessage(index: 7, name: "en0", upload: 1, download: 2, extra: 0)
+        let minimum = MemoryLayout<if_msghdr2>.stride + MemoryLayout<sockaddr_dl>.size
+        for length in 4..<minimum {
+            var first = Data(packet.prefix(length))
+            withUnsafeBytes(of: UInt16(length)) { first.replaceSubrange(0..<2, with: $0) }
+            let joined = first + packet
+            try #require(joined.withUnsafeBytes(NetworkInterfaceReader.decode) == nil, "length=\(length)")
+        }
+    }
+
+    @Test func reservedInterfaceIndexNeverContributesTrafficOrHidesValidNeighbors() throws {
+        let valid = makeInterfaceMessage(index: 1, name: "en0", upload: 42, download: 37, extra: 0)
+        for padding in 0...7 {
+            let invalid = makeInterfaceMessage(index: 0, name: "en1", upload: .max, download: .max, extra: padding)
+            for data in [invalid + valid, valid + invalid] {
+                let decoded = try #require(data.withUnsafeBytes(NetworkInterfaceReader.decode))
+                try #require(decoded.count == 1 && decoded[1]?.upload == 42 && decoded[1]?.download == 37,
+                             "padding=\(padding), indices=\(decoded.keys)")
+            }
+        }
+    }
+
     @Test func networkParserSurvivesArbitraryAndMutatedBytes() {
         let seed = propertySeed(0xF022)
         let count = propertyCaseCount(0xF022)
@@ -289,32 +314,29 @@ struct SamplingPropertyTests {
 
         for iteration in 0..<count {
             let pageSize = rng.element(of: pageSizes)
+            func pages() -> UInt64 {
+                rng.chance(0.25) ? rng.element(of: [0, 1, UInt64(UInt32.max)]) : UInt64(UInt32(truncatingIfNeeded: rng.next()))
+            }
             let counts = MemoryPageCounts(
-                wired: UInt64(rng.int(in: 0...2_000_000)),
-                compressed: UInt64(rng.int(in: 0...2_000_000)),
-                purgeable: UInt64(rng.int(in: 0...2_000_000)),
-                fileBacked: UInt64(rng.int(in: 0...2_000_000)),
-                free: UInt64(rng.int(in: 0...2_000_000)),
-                speculative: UInt64(rng.int(in: 0...2_000_000)),
-                internalPages: UInt64(rng.int(in: 0...2_000_000))
+                wired: pages(), compressed: pages(), purgeable: pages(), fileBacked: pages(),
+                free: pages(), speculative: pages(), internalPages: pages()
             )
-            let physicalMemory = UInt64(rng.int(in: 0...8_000_000)) * pageSize
-            let usage = MemoryMonitor.usage(
-                from: counts,
-                pageSize: pageSize,
-                physicalMemory: physicalMemory
-            )
-
+            // 参照模型在带符号的页数上做差，最后才转字节。覆盖可用量 + 缓存恰好等于物理内存的分支。
+            let app = max(0, Int64(counts.internalPages) - Int64(counts.purgeable))
+            let free = max(0, Int64(counts.free) - Int64(counts.speculative))
+            let cached = Int64(counts.fileBacked + counts.purgeable)
+            let threshold = (free + cached) * Int64(pageSize)
+            let physical = rng.element(of: [
+                max(0, threshold - 1), threshold, threshold + 1, Int64(pages() * pageSize)
+            ])
+            let usage = MemoryMonitor.usage(from: counts, pageSize: pageSize, physicalMemory: UInt64(physical))
             let internalBytes = counts.internalPages * pageSize
-            let purgeableBytes = counts.purgeable * pageSize
-            let expectedApp = internalBytes > purgeableBytes ? internalBytes - purgeableBytes : 0
-            let expectedCached = counts.fileBacked * pageSize + purgeableBytes
-            let expectedAvailable = counts.free > counts.speculative
-                ? (counts.free - counts.speculative) * pageSize
-                : 0
-            let expectedUsed = physicalMemory > expectedAvailable + expectedCached
-                ? physicalMemory - expectedAvailable - expectedCached
-                : expectedApp + counts.wired * pageSize + counts.compressed * pageSize
+            let expectedApp = UInt64(app) * pageSize
+            let expectedCached = UInt64(cached) * pageSize
+            let expectedAvailable = UInt64(free) * pageSize
+            let remaining = physical - threshold
+            let breakdown = UInt64(app) + counts.wired + counts.compressed
+            let expectedUsed = remaining > 0 ? UInt64(remaining) : breakdown * pageSize
 
             #expect(usage.appBytes == expectedApp, "seed=\(seed) iteration=\(iteration)")
             #expect(usage.appBytes <= internalBytes, "seed=\(seed) iteration=\(iteration) underflow")

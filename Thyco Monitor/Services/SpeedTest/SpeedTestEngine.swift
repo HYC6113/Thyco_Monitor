@@ -27,8 +27,8 @@ nonisolated struct SpeedTestCandidates: Sendable {
     let usesProxyRoute: Bool
     let fetchedAt: ContinuousClock.Instant
 
-    func isUsable(forProxyRoute usesProxyRoute: Bool) -> Bool {
-        self.usesProxyRoute == usesProxyRoute && fetchedAt.duration(to: .now) < Self.lifetime
+    func isUsable(forProxyRoute usesProxyRoute: Bool, at now: ContinuousClock.Instant = .now) -> Bool {
+        !servers.isEmpty && self.usesProxyRoute == usesProxyRoute && fetchedAt.duration(to: now) < Self.lifetime
     }
 }
 
@@ -83,7 +83,9 @@ nonisolated struct SpeedTestEngine: Sendable {
         return configuration
     }
 
+    @concurrent
     func fetchCandidates() async throws -> SpeedTestCandidates {
+        try Task.checkCancellation()
         let sessionConfiguration = makeSessionConfiguration()
         let session = URLSession(configuration: sessionConfiguration)
         defer { session.invalidateAndCancel() }
@@ -97,6 +99,7 @@ nonisolated struct SpeedTestEngine: Sendable {
 
     /// 固定端点直接返回；否则按延迟和历史成绩选出几台 Ookla 节点，再由试下载决定。
     /// `prefetched` 仍对应当前网络路径时省去目录请求。
+    @concurrent
     func resolveServer(
         prefetched: SpeedTestCandidates? = nil,
         publicIP: @Sendable () async -> String? = { nil }
@@ -215,9 +218,10 @@ nonisolated struct SpeedTestEngine: Sendable {
         return transfer.snapshot().totalBytes - before
     }
 
+    @concurrent
     func measureLatency(
         url: URL,
-        onSample: @escaping @Sendable @MainActor (Int, Int, Double) -> Void
+        onSample: @escaping @Sendable @MainActor (Double) -> Void
     ) async throws -> LatencyMeasurement {
         try Task.checkCancellation()
         let session = URLSession(configuration: makeSessionConfiguration())
@@ -240,7 +244,7 @@ nonisolated struct SpeedTestEngine: Sendable {
                 consecutiveFailures = 0
                 guard index > 0 else { continue }
                 samples.append(elapsed)
-                await onSample(samples.count, total, elapsed)
+                await onSample(elapsed)
             } catch {
                 try Task.checkCancellation()
                 // HTTP 拒绝不可当作丢失一个样本继续；保留 URLError 供界面区分断网和超时。
@@ -280,14 +284,22 @@ nonisolated struct SpeedTestEngine: Sendable {
         guard (200...299).contains(http.statusCode) else { throw SpeedTestError.httpStatus(http.statusCode) }
     }
 
-    private static func isRetryableTransferError(_ error: Error) -> Bool {
-        guard let error = error as? URLError else { return false }
-        switch error.code {
-        case .timedOut, .networkConnectionLost, .cannotConnectToHost, .cannotFindHost,
-             .dnsLookupFailed, .notConnectedToInternet, .resourceUnavailable:
-            return true
-        default:
-            return false
+    /// 每条并发连接单独计数，连续失败只重试一次。成功后恢复额度。
+    nonisolated struct TransferRetry {
+        private var used = false
+
+        mutating func succeeded() { used = false }
+
+        mutating func consume(for error: Error, at now: ContinuousClock.Instant, before deadline: ContinuousClock.Instant) -> Bool {
+            guard !used, now < deadline, let error = error as? URLError else { return false }
+            switch error.code {
+            case .timedOut, .networkConnectionLost, .cannotConnectToHost, .cannotFindHost,
+                 .dnsLookupFailed, .notConnectedToInternet, .resourceUnavailable:
+                used = true
+                return true
+            default:
+                return false
+            }
         }
     }
 
@@ -307,6 +319,7 @@ nonisolated struct SpeedTestEngine: Sendable {
         url.appending(queryItems: [URLQueryItem(name: "r", value: UUID().uuidString)])
     }
 
+    @concurrent
     private func performTransfer(
         direction: SpeedTestTransfer.Direction,
         url: URL,
@@ -331,7 +344,7 @@ nonisolated struct SpeedTestEngine: Sendable {
             for _ in 0..<(direction == .download ? 4 : 3) {
                 group.addTask {
                     var uploadSize = 16 * 1024
-                    var retriesRemaining = 1
+                    var retry = TransferRetry()
                     while clock.now < deadline {
                         try Task.checkCancellation()
                         let requestStart = clock.now
@@ -348,13 +361,12 @@ nonisolated struct SpeedTestEngine: Sendable {
                                     elapsed: SpeedTestMath.seconds(requestStart.duration(to: clock.now))
                                 )
                             }
-                            retriesRemaining = 1
+                            retry.succeeded()
                         } catch {
                             // 到期主动中止尾部请求是正常结束。
                             if clock.now >= deadline, let error = error as? URLError, error.code == .cancelled { return [] }
                             // 单路瞬时网络错误（非 HTTP 拒绝）原地重试一次；仍失败才让本轮失败。
-                            if retriesRemaining > 0, Self.isRetryableTransferError(error), clock.now < deadline {
-                                retriesRemaining -= 1
+                            if retry.consume(for: error, at: clock.now, before: deadline) {
                                 if direction == .upload {
                                     uploadSize = max(16 * 1024, uploadSize / 2)
                                 }

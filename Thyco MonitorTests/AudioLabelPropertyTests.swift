@@ -6,7 +6,7 @@ import Testing
 @MainActor
 @Suite(.serialized)
 struct AudioLabelPropertyTests {
-    @Test func duplicateDeviceLabelsAreStableAndDistinguishable() {
+    @Test func duplicateDeviceLabelsAreStableAndDistinguishable() async {
         let seed = propertySeed(0xA0D10)
         let count = propertyCaseCount(0xA0D10)
         var rng = SeededGenerator(seed: seed)
@@ -16,6 +16,7 @@ struct AudioLabelPropertyTests {
         let models = ["", "Scarlett 2i2", "Scarlett Solo", "USB Audio Device", "UltraFine", "AirPods", "Display"]
 
         for iteration in 0..<count {
+            await Task.yield()
             let devices = (0..<rng.int(in: 1...12)).map { index in
                 AudioDevice(
                     id: AudioDeviceID(index + 1),
@@ -38,6 +39,10 @@ struct AudioLabelPropertyTests {
                     "seed=\(seed) iteration=\(iteration) nondeterministic"
                 )
 
+                // 同一批设备重新枚举时，序号应跟随 UID / ID，不跟随列表下标。
+                let reordered = AudioDeviceLabeler.labels(for: devices.shuffled(using: &rng), language: language)
+                #expect(Set(reordered) == Set(labels), "seed=\(seed) iteration=\(iteration) language=\(language)")
+
                 for (index, device) in devices.enumerated() {
                     let label = labels[index]
                     if grouping[device.groupingName]?.count == 1 {
@@ -59,5 +64,39 @@ struct AudioLabelPropertyTests {
         }
     }
 
+    @Test(arguments: [SoundDeviceKind.input, .output])
+    func deviceMenuTracksHotPlug(_ kind: SoundDeviceKind) {
+        let model = SystemMonitorViewModel(isPreview: true)
+        let devices = [AudioDevice(id: 1, name: "Audio"), AudioDevice(id: 2, name: "Audio")]
+        let selected = kind == .input ? \SystemMonitorViewModel.inputDevices : \.outputDevices
+        let other = kind == .input ? \SystemMonitorViewModel.outputDevices : \.inputDevices
 
+        model[keyPath: selected] = devices
+        model[keyPath: other] = devices
+        model.toggleMenu(.device(kind))
+        model[keyPath: other] = []
+        model[keyPath: selected].removeLast()
+        #expect(model.activeMenu == .device(kind))
+
+        model[keyPath: selected].removeLast()
+        #expect(model.activeMenu == nil)
+        model[keyPath: selected] = devices
+        #expect(model.activeMenu == nil)
+    }
+
+    @Test func menuReflectsLanguageAndDeviceChanges() {
+        let model = SystemMonitorViewModel(isPreview: true)
+        let builtIn = AudioDevice(id: 1, name: "Audio", transport: .builtIn)
+        let usb = AudioDevice(id: 2, name: "Audio", transport: .usb)
+        model.outputDevices = [builtIn, usb]
+        model.inputDevices = [usb, builtIn]
+        #expect(model.outputLabels.map(\.qualifier) == ["内建", "USB"])
+        model.appLanguage = .eng
+        #expect(model.outputLabels.map(\.qualifier) == ["Built-in", "USB"])
+        #expect(model.inputLabels.map(\.qualifier) == ["USB", "Built-in"])
+        model.outputDevices = [usb]
+        model.inputDevices = []
+        #expect(model.outputLabels == [AudioDeviceLabel(id: 2, name: "Audio", qualifier: nil)])
+        #expect(model.inputLabels.isEmpty)
+    }
 }

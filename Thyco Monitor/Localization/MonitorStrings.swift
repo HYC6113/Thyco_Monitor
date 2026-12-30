@@ -15,12 +15,19 @@ enum AppLanguage: String, CaseIterable, Hashable {
 struct MonitorStrings {
     let language: AppLanguage
 
+    var quit: String { t("退出 Thyco Monitor", "Quit Thyco Monitor") }
+    var switchToDark: String { t("切换到深色模式", "Switch to dark mode") }
+    var switchToLight: String { t("切换到浅色模式", "Switch to light mode") }
+    var storageSettings: String { t("打开存储空间设置", "Open storage settings") }
+    var settings: String { t("设置", "Settings") }
+    var centerBalance: String { t("声道平衡归中", "Center audio balance") }
+
     var cpuTemperature: String { t("CPU 温度", "CPU Temp") }
     var fan: String { t("风扇", "Fan") }
     var upload: String { t("上传", "Upload") }
     var download: String { t("下载", "Download") }
-    var wifiConnected: String { t("Wi-Fi已连接", "Wi-Fi Connected") }
-    var wifiDisconnected: String { t("Wi-Fi未连接", "Wi-Fi Not Connected") }
+    var wifiConnected: String { t("Wi-Fi 已连接", "Wi-Fi Connected") }
+    var wifiDisconnected: String { t("Wi-Fi 未连接", "Wi-Fi Not Connected") }
     var availableSpace: String { t("可用空间", "Available") }
     var used: String { t("已用", "Used") }
     var total: String { t("总计", "Total") }
@@ -31,8 +38,8 @@ struct MonitorStrings {
     var changeCleanerApp: String { t("更换应用", "Change App") }
     var clearCleanerApp: String { t("清除选择", "Clear Selection") }
     var batteryLevel: String { t("电量", "Battery") }
-    var chargingPowerLabel: String { t("充电功率 ", "Chg. ") }
-    func chargingPowerValue(_ watts: String) -> String { "\(watts)W" }
+    var chargingPowerLabel: String { t("充电功率", "Chg.") }
+    func chargingPowerValue(_ watts: String) -> String { "\(watts)\u{2009}W" }
     var cpuLoad: String { t("CPU 负载", "CPU Load") }
     var hideDesktop: String { t("隐藏桌面", "Hide Desktop") }
     var cleanMode: String { t("清洁模式", "Clean Mode") }
@@ -50,6 +57,7 @@ struct MonitorStrings {
     var cleanModeExitSuffix: String { t("退出", "to exit") }
     var cleanModeExitKey: String { "ESC" }
     var memoryOverviewTitle: String { t("内存概览", "Memory Overview") }
+    var memoryPressure: String { t("内存压力", "Pressure") }
     var memoryBreakdown: String { t("已用细分", "Breakdown") }
     var outputDevice: String { t("输出设备", "Output") }
     var inputDevice: String { t("输入设备", "Input") }

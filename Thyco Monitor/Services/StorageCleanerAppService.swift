@@ -11,13 +11,11 @@ struct StorageCleanerAppInfo {
 enum StorageCleanerAppService {
     private static let pathKey = "storageCleanerAppPath"
 
-    static func savedApp() -> StorageCleanerAppInfo? {
-        guard let path = UserDefaults.standard.string(forKey: pathKey) else { return nil }
+    static func savedApp(in defaults: UserDefaults = .standard) -> StorageCleanerAppInfo? {
+        guard let path = defaults.string(forKey: pathKey) else { return nil }
         let url = URL(fileURLWithPath: path, isDirectory: true)
-        guard FileManager.default.fileExists(atPath: path), url.pathExtension == "app" else {
-            UserDefaults.standard.removeObject(forKey: pathKey)
-            return nil
-        }
+        // 外置卷可能暂时不在线，读取失败不能替用户清除已保存的选择。
+        guard url.pathExtension == "app", FileManager.default.fileExists(atPath: path) else { return nil }
 
         return StorageCleanerAppInfo(
             url: url,
@@ -46,9 +44,7 @@ enum StorageCleanerAppService {
     }
 
     @MainActor
-    static func openApp() async -> Bool {
-        guard let app = savedApp() else { return false }
-
+    static func openApp(_ app: StorageCleanerAppInfo) async -> Bool {
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = true
 
@@ -60,8 +56,8 @@ enum StorageCleanerAppService {
         }
     }
 
-    static func clearApp() {
-        UserDefaults.standard.removeObject(forKey: pathKey)
+    static func clearApp(in defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: pathKey)
     }
 
     private static func appDisplayName(for url: URL) -> String {

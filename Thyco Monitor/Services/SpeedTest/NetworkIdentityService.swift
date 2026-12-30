@@ -180,13 +180,14 @@ nonisolated enum NetworkIdentityService {
         return PublicNetworkInfo.cloudflareTrace(data)
     }
 
+    @concurrent
     static func fetch() async -> PublicNetworkInfo? {
         guard !Task.isCancelled else { return nil }
         // 每次刷新都新建会话，确保用户刚切换系统代理后不会继续复用旧出口。
         let session = URLSession(configuration: SpeedTestEngine.sessionConfiguration())
         defer { session.invalidateAndCancel() }
 
-        // Cloudflare 元数据不含时区，总要再查 ipwho，两者并行；字段以 Cloudflare 为准。
+        // Cloudflare 和 ipwho 并行补齐身份字段，相同 IP 下优先采用 Cloudflare。
         // ip.sb 只在仍缺字段时补齐，少让一方看到出口 IP。
         async let cloudflare = cloudflareInfo(session: session)
         async let ipWho = ipWhoInfo(session: session)

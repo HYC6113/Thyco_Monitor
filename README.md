@@ -36,7 +36,7 @@ Thyco Monitor is a lightweight system monitor and utility panel designed specifi
 - **Network Speed Test**: One-click measurement of download, upload speed and latency, automatically picking a server from Ookla's public directory, with the current public IP's location shown.
 
 #### 🎨 Interface & Experience
-- **Floating Panel**: Designed with a frameless frosted glass (vibrancy) background, seamlessly integrating into macOS aesthetics.
+- The **frameless floating panel** uses a solid background to keep readings clear against any wallpaper.
 - **Appearance Modes**: Supports manual switching between Dark and Light mode, defaulting to system appearance on first launch.
 - **Multi-language Support**: Built-in localization (supports English and Simplified Chinese).
 - **Launch at Login**: Easily toggle launch-at-login for seamless menu bar residency.
@@ -101,7 +101,7 @@ Thyco Monitor ist ein leichtgewichtiger Systemmonitor und ein Werkzeug-Panel, da
 - **Netzwerk-Geschwindigkeitstest**: Misst Download- und Upload-Geschwindigkeit sowie Latenz mit einem Klick, wählt automatisch einen Server aus dem öffentlichen Ookla-Verzeichnis und zeigt den Standort der aktuellen öffentlichen IP an.
 
 #### 🎨 Oberfläche & Bedienung
-- **Schwebendes Panel**: Rahmenloses Design mit Milchglas-Hintergrund (Vibrancy), das sich nahtlos in die macOS-Ästhetik einfügt.
+- Das **rahmenlose Schwebefenster** hat einen einfarbigen Hintergrund, damit die Messwerte unabhängig vom Schreibtischbild gut lesbar bleiben.
 - **Erscheinungsbild**: Unterstützt das manuelle Umschalten zwischen Dunkel- und Hellmodus; beim ersten Start wird standardmäßig das Erscheinungsbild des Systems übernommen.
 - **Mehrsprachigkeit**: Integrierte Lokalisierung (unterstützt Englisch und vereinfachtes Chinesisch).
 - **Start beim Anmelden**: Startet bei der Anmeldung automatisch – lässt sich einfach aktivieren oder deaktivieren, damit das Panel dauerhaft in der Menüleiste verfügbar ist.
@@ -166,7 +166,7 @@ Thyco Monitor 是一款专为 macOS 设计的轻量级系统监控与实用工�
 - **网络测速**：一键测量下载、上传速度与延迟，自动从 Ookla 公共测速节点中挑选服务器，并显示当前公网 IP 的归属地。
 
 #### 🎨 界面与体验
-- **悬浮面板**：采用无边框、毛玻璃背景设计，完美融入 macOS 视觉风格。
+- **无边框悬浮面板**采用实色背景，读数清晰度不受桌面壁纸影响。
 - **外观模式**：支持手动切换深色（Dark）和浅色（Light）模式，初次打开默认跟随系统。
 - **多语言支持**：内置多语言切换（支持中文和英文）。
 - **开机自启动**：支持一键开启或关闭开机自动启动，方便常驻使用。

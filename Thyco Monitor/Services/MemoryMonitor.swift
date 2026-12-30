@@ -78,6 +78,7 @@ enum MemoryMonitor {
     }()
 
     nonisolated private static let physicalMemory = ProcessInfo.processInfo.physicalMemory
+    nonisolated private static let physicalDisplay = ByteFormatting.formatBytes(physicalMemory, decimals: 0)
 
     nonisolated static func snapshot() -> MemorySnapshot {
         guard let stats = vmStatistics64() else {
@@ -97,7 +98,7 @@ enum MemoryMonitor {
         let usage = usage(from: counts, pageSize: pageSize, physicalMemory: physicalMemory)
 
         return MemorySnapshot(
-            physicalDisplay: ByteFormatting.formatBytes(physicalMemory, decimals: 0),
+            physicalDisplay: physicalDisplay,
             usedDisplay: ByteFormatting.formatBytes(usage.usedBytes, decimals: 1),
             cachedDisplay: ByteFormatting.formatBytes(usage.cachedBytes, decimals: 1),
             swapDisplay: ByteFormatting.formatBytes(swapUsedBytes(), decimals: 0),

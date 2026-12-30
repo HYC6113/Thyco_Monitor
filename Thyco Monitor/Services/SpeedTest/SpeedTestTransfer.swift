@@ -71,6 +71,10 @@ nonisolated final class SpeedTestTransfer: NSObject, URLSessionDataDelegate, @un
     /// 在已失效的 URLSession 上创建任务会抛出 Objective-C 异常。
     func stop() {
         lock.lock()
+        guard !isStopped else {
+            lock.unlock()
+            return
+        }
         isStopped = true
         let tasks = running.values.map(\.task)
         lock.unlock()
@@ -85,12 +89,12 @@ nonisolated final class SpeedTestTransfer: NSObject, URLSessionDataDelegate, @un
     ) {
         do {
             try SpeedTestEngine.validate(response)
-            if direction == .download {
-                lock.lock()
-                hasAcceptedResponse = true
-                lock.unlock()
+            let disposition: URLSession.ResponseDisposition = lock.withLock {
+                guard !isStopped else { return .cancel }
+                if direction == .download { hasAcceptedResponse = true }
+                return .allow
             }
-            completionHandler(.allow)
+            completionHandler(disposition)
         } catch {
             completionHandler(.cancel)
         }
@@ -119,7 +123,7 @@ nonisolated final class SpeedTestTransfer: NSObject, URLSessionDataDelegate, @un
         }
         lock.lock()
         let continuation = running.removeValue(forKey: task.taskIdentifier)?.continuation
-        if case .success = result, direction == .upload { hasAcceptedResponse = true }
+        if !isStopped, case .success = result, direction == .upload { hasAcceptedResponse = true }
         lock.unlock()
         continuation?.resume(with: result)
     }
@@ -127,9 +131,10 @@ nonisolated final class SpeedTestTransfer: NSObject, URLSessionDataDelegate, @un
     private func noteBytes(_ count: Int64) {
         let now = ContinuousClock.now
         guard now < deadline else { return }
-        lock.lock()
-        totalBytes += count
-        if now >= measurementStart { measuredBytes += count }
-        lock.unlock()
+        lock.withLock {
+            guard !isStopped else { return }
+            totalBytes += count
+            if now >= measurementStart { measuredBytes += count }
+        }
     }
 }

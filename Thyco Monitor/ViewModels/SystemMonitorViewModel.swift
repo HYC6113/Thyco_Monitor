@@ -3,6 +3,17 @@ import CoreAudio
 import Foundation
 import Observation
 
+enum SoundDeviceKind: Hashable {
+    case output
+    case input
+}
+
+/// 主面板同一时间只有一个浮层。锚点与开关使用同一个键，避免设置和设备列表争用点击。
+enum PanelMenu: Hashable {
+    case device(SoundDeviceKind)
+    case settings
+}
+
 enum MemoryMetricKey: Hashable {
     case physicalMemory
     case used
@@ -32,11 +43,10 @@ final class SystemMonitorViewModel {
         viewModel.wifiConnected = true
         viewModel.uploadSpeedDisplay = "128 KB/s"
         viewModel.downloadSpeedDisplay = "2.4 MB/s"
-        viewModel.availableStorageDisplay = "312 GB"
+        viewModel.availableGBDisplay = "312"
         viewModel.usedStorageDisplay = "688 GB"
         viewModel.totalStorageDisplay = "1 TB"
         viewModel.storageUsageFraction = 0.688
-        viewModel.batteryDisplay = "87"
         viewModel.batteryPercentage = 87
         viewModel.isBatteryCharging = true
         viewModel.chargingPowerDisplay = "45"
@@ -73,7 +83,7 @@ final class SystemMonitorViewModel {
     var downloadSpeedDisplay = ByteFormatting.formatBytesPerSecond(0)
 
     // Storage
-    var availableStorageDisplay = "—"
+    var availableGBDisplay = "—"
     var usedStorageDisplay = "—"
     var totalStorageDisplay = "—"
     var storageUsageFraction = 0.0
@@ -81,17 +91,21 @@ final class SystemMonitorViewModel {
     var storageCleanerAppIcon: NSImage?
 
     // Battery / Tools
-    var batteryDisplay = "—"
     var batteryPercentage: Int?
     var isBatteryCharging = false
     var chargingPowerDisplay: String?
     var cpuLoadDisplay = "0"
     var hideDesktop = false
     var cleanMode = false
-    var launchAtLoginEnabled = false
-    var appLanguage: AppLanguage = .chs
-    /// 每次面板展示递增，供界面重置临时弹层状态。
-    var panelOpenGeneration = 0
+    private(set) var launchAtLoginEnabled = false
+    var appLanguage: AppLanguage = .chs {
+        didSet {
+            guard oldValue != appLanguage else { return }
+            refreshLabels(for: .output)
+            refreshLabels(for: .input)
+        }
+    }
+    private(set) var activeMenu: PanelMenu?
     /// 仅在面板展示并轮询指标时为 true。隐藏后仍需停止的视图动画读取此值。
     private(set) var isPanelActive = false
 
@@ -101,34 +115,26 @@ final class SystemMonitorViewModel {
     var memoryPressureLevel: MemoryPressureLevel = .normal
 
     // Audio
-    var outputDevices: [AudioDevice] = []
-    var inputDevices: [AudioDevice] = []
+    // 卡片和下拉列表共享同一份本地化标题。音量、平衡、选中项变化均不影响它。
+    var outputDevices: [AudioDevice] = [] { didSet { refreshLabels(for: .output) } }
+    var inputDevices: [AudioDevice] = [] { didSet { refreshLabels(for: .input) } }
+    private(set) var outputLabels: [AudioDeviceLabel] = []
+    private(set) var inputLabels: [AudioDeviceLabel] = []
     var selectedOutputDeviceID: AudioDeviceID?
     var selectedInputDeviceID: AudioDeviceID?
     var volume: Double = 0
     var balance: Double = 0
 
     private let scheduler = MonitorUpdateScheduler()
-    private let batteryObserver = BatteryPowerSourceObserver()
     private let audioManager = AudioManager()
+    @ObservationIgnored private var selectedOutputUID: String?
     private var volumeBeforeMute: Double?
     /// 最近一次已知的非零音量；系统在应用外静音后仍能恢复到合理音量。
     private var lastNonZeroVolume: Double = 50
-    private var isMonitoring = false
-    private var monitoringGeneration: UInt = 0
     private var desktopUpdateGeneration: UInt = 0
 
     var onCleanModeChange: ((Bool) -> Void)?
-    var onPresentTypeRacing: (() -> Void)?
-    var onPresentSpeedTest: (() -> Void)?
-
-    func presentTypeRacing() {
-        onPresentTypeRacing?()
-    }
-
-    func presentSpeedTest() {
-        onPresentSpeedTest?()
-    }
+    var onPresentCompanion: ((CompanionPanelKind) -> Void)?
 
     init(isPreview: Bool = false) {
         self.isPreview = isPreview
@@ -141,49 +147,26 @@ final class SystemMonitorViewModel {
     }
 
     func startMonitoring() {
-        guard !isPreview, !isMonitoring else { return }
-        isMonitoring = true
+        guard !isPreview, !isPanelActive else { return }
         isPanelActive = true
-        monitoringGeneration &+= 1
-        let generation = monitoringGeneration
+        scheduler.start { [weak self] sample in
+            switch sample {
+            case .fast(let metrics): self?.applyFastMetrics(metrics)
+            case .storage(let storage): self?.applyStorageMetrics(storage)
+            case .battery(let battery): self?.applyBatteryMetrics(from: battery)
+            }
+        }
 
         update(\.headerSummary, to: SystemInfoProvider.headerSummary)
         update(\.hideDesktop, to: SystemToolsService.isDesktopHidden())
 
         audioManager.start()
-        syncAudioFromManager()
         refreshStorageCleanerApp()
-        refreshBatteryMetrics()
-
-        batteryObserver.start { [weak self] in
-            Task { @MainActor in
-                guard let self, self.isMonitoring, self.monitoringGeneration == generation else { return }
-                self.refreshBatteryMetrics()
-            }
-        }
-
-        // 采样在调度器的后台队列完成，这里只把结果搬回主线程写入
-        scheduler.start(
-            onFastTick: { [weak self] sample in
-                Task { @MainActor [weak self] in
-                    guard let self, self.monitoringGeneration == generation else { return }
-                    self.applyFastMetrics(sample)
-                }
-            },
-            onMediumTick: { [weak self] storage in
-                Task { @MainActor [weak self] in
-                    guard let self, self.monitoringGeneration == generation else { return }
-                    self.applyMediumMetrics(storage)
-                }
-            }
-        )
     }
 
     func stopMonitoring() {
+        guard isPanelActive else { return }
         isPanelActive = false
-        guard isMonitoring else { return }
-        isMonitoring = false
-        batteryObserver.stop()
         scheduler.stop()
         audioManager.stop()
     }
@@ -246,27 +229,28 @@ final class SystemMonitorViewModel {
     }
 
     func refreshStorageCleanerApp() {
-        let app = StorageCleanerAppService.savedApp()
+        displayCleanerApp(StorageCleanerAppService.savedApp())
+    }
+
+    private func displayCleanerApp(_ app: StorageCleanerAppInfo?) {
         storageCleanerAppName = app?.name
         storageCleanerAppIcon = app?.icon
     }
 
     func openStorageCleanerApp() {
         Task {
-            if StorageCleanerAppService.savedApp() == nil {
-                guard StorageCleanerAppService.pickApp(language: appLanguage) != nil else { return }
-                refreshStorageCleanerApp()
-            }
-            let success = await StorageCleanerAppService.openApp()
-            if !success {
+            guard let app = StorageCleanerAppService.savedApp()
+                ?? StorageCleanerAppService.pickApp(language: appLanguage) else { return }
+            displayCleanerApp(app)
+            if !(await StorageCleanerAppService.openApp(app)) {
                 refreshStorageCleanerApp()
             }
         }
     }
 
     func pickStorageCleanerApp() {
-        guard StorageCleanerAppService.pickApp(language: appLanguage) != nil else { return }
-        refreshStorageCleanerApp()
+        guard let app = StorageCleanerAppService.pickApp(language: appLanguage) else { return }
+        displayCleanerApp(app)
     }
 
     func clearStorageCleanerApp() {
@@ -284,7 +268,6 @@ final class SystemMonitorViewModel {
 
         refreshStorageCleanerApp()
         volumeBeforeMute = nil
-        launchAtLoginEnabled = LaunchAtLoginService.isEnabled
     }
 
     func setAppLanguage(_ language: AppLanguage) {
@@ -298,9 +281,18 @@ final class SystemMonitorViewModel {
         MonitorPreferencesService.applyAppearance(next)
     }
 
-    func willPresentPanel() {
-        panelOpenGeneration += 1
-        launchAtLoginEnabled = LaunchAtLoginService.isEnabled
+    func toggleMenu(_ menu: PanelMenu) {
+        if activeMenu == menu {
+            dismissMenu()
+            return
+        }
+        // 登录项只显示在设置浮层。每次打开时读取，避免阻塞主面板，也能拿到系统设置中的最新改动。
+        if menu == .settings { launchAtLoginEnabled = LaunchAtLoginService.isEnabled }
+        activeMenu = menu
+    }
+
+    func dismissMenu() {
+        if activeMenu != nil { activeMenu = nil }
     }
 
     func setLaunchAtLogin(_ enabled: Bool) {
@@ -326,8 +318,6 @@ final class SystemMonitorViewModel {
     }
 
     private func applyFastMetrics(_ sample: FastMetricsSample) {
-        guard isMonitoring else { return }
-
         update(\.cpuTemperatureDisplay, to: ByteFormatting.formatTemperature(sample.hardware.cpuTemperatureCelsius))
         update(\.fanRPMDisplay, to: ByteFormatting.formatRPM(sample.hardware.fanRPM))
 
@@ -356,27 +346,36 @@ final class SystemMonitorViewModel {
         applyBatteryMetrics(from: sample.battery)
     }
 
-    private func applyMediumMetrics(_ storage: StorageSnapshot) {
-        guard isMonitoring else { return }
-
-        update(\.availableStorageDisplay, to: storage.availableDisplay)
+    private func applyStorageMetrics(_ storage: StorageSnapshot) {
+        update(\.availableGBDisplay, to: storage.availableGBDisplay)
         update(\.usedStorageDisplay, to: storage.usedDisplay)
         update(\.totalStorageDisplay, to: storage.totalDisplay)
         update(\.storageUsageFraction, to: storage.usageFraction)
     }
 
-    private func refreshBatteryMetrics() {
-        applyBatteryMetrics(from: BatteryMonitor.snapshot())
-    }
-
     private func applyBatteryMetrics(from battery: BatterySnapshot) {
-        update(\.batteryDisplay, to: battery.displayValue)
         update(\.batteryPercentage, to: battery.percentage)
         update(\.isBatteryCharging, to: battery.isCharging)
         update(\.chargingPowerDisplay, to: battery.chargingPowerDisplay)
     }
 
+    private func refreshLabels(for kind: SoundDeviceKind) {
+        let devices = kind == .output ? outputDevices : inputDevices
+        let labels = AudioDeviceLabeler.labels(for: devices, language: appLanguage)
+        switch kind {
+        case .output: outputLabels = labels
+        case .input: inputLabels = labels
+        }
+        if labels.isEmpty, activeMenu == .device(kind) { dismissMenu() }
+    }
+
     private func syncAudioFromManager() {
+        if selectedOutputDeviceID != audioManager.selectedOutputDeviceID || selectedOutputUID != audioManager.selectedOutputUID {
+            selectedOutputUID = audioManager.selectedOutputUID
+            // 上一个设备的静音前音量不能直接套到刚接入的耳机上。
+            volumeBeforeMute = nil
+            lastNonZeroVolume = 50
+        }
         update(\.outputDevices, to: audioManager.outputDevices)
         update(\.inputDevices, to: audioManager.inputDevices)
         update(\.selectedOutputDeviceID, to: audioManager.selectedOutputDeviceID)

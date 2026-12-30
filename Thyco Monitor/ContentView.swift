@@ -1,33 +1,10 @@
 import AppKit
 import SwiftUI
 
-enum SoundDeviceKind: Hashable {
-    case output
-    case input
-}
+struct PanelMenuAnchors: PreferenceKey {
+    static let defaultValue: [PanelMenu: Anchor<CGRect>] = [:]
 
-struct PickerAnchorPreferenceKey: PreferenceKey {
-    static let defaultValue: [SoundDeviceKind: Anchor<CGRect>] = [:]
-
-    static func reduce(
-        value: inout [SoundDeviceKind: Anchor<CGRect>],
-        nextValue: () -> [SoundDeviceKind: Anchor<CGRect>]
-    ) {
-        value.merge(nextValue()) { _, new in new }
-    }
-}
-
-enum SettingsAnchor: Hashable {
-    case settingsButton
-}
-
-struct SettingsAnchorPreferenceKey: PreferenceKey {
-    static let defaultValue: [SettingsAnchor: Anchor<CGRect>] = [:]
-
-    static func reduce(
-        value: inout [SettingsAnchor: Anchor<CGRect>],
-        nextValue: () -> [SettingsAnchor: Anchor<CGRect>]
-    ) {
+    static func reduce(value: inout [PanelMenu: Anchor<CGRect>], nextValue: () -> [PanelMenu: Anchor<CGRect>]) {
         value.merge(nextValue()) { _, new in new }
     }
 }
@@ -37,8 +14,6 @@ struct SettingsAnchorPreferenceKey: PreferenceKey {
 struct ContentView: View {
     let viewModel: SystemMonitorViewModel
     @Environment(\.colorScheme) private var colorScheme
-    @State private var openDevicePicker: SoundDeviceKind?
-    @State private var isSettingsMenuOpen = false
 
     private var strings: MonitorStrings {
         MonitorStrings(language: viewModel.appLanguage)
@@ -46,54 +21,36 @@ struct ContentView: View {
 
     private var palette: MonitorPalette { .of(colorScheme) }
 
-    private var sectionTitleTracking: CGFloat {
-        MonitorTheme.sectionTitleTracking(for: viewModel.appLanguage)
-    }
-
     var body: some View {
-        ZStack(alignment: .topLeading) {
-            PanelChromeBackground()
-
-            VStack(spacing: MonitorPanelLayout.cardSpacing) {
-                PanelHeaderRow(viewModel: viewModel) { isSettingsMenuOpen = false }
-                upperMonitorCardGrid
-                SoundCard(
-                    viewModel: viewModel,
-                    strings: strings,
-                    openDevicePicker: $openDevicePicker,
-                    isSettingsMenuOpen: $isSettingsMenuOpen
-                )
-                .monitorCardCell(
-                    width: MonitorPanelLayout.contentAreaWidth,
-                    height: MonitorPanelLayout.soundCardHeight
-                )
-                footerSection
+        VStack(spacing: 0) {
+            PanelHeaderRow(viewModel: viewModel)
+            VStack(spacing: MonitorPanelLayout.cardGap) {
+                cardRow {
+                    CPUNetworkCard(viewModel: viewModel, strings: strings)
+                } right: {
+                    StorageCard(viewModel: viewModel, strings: strings)
+                }
+                cardRow {
+                    BatteryToolsCard(viewModel: viewModel, strings: strings)
+                } right: {
+                    MemoryCard(viewModel: viewModel, strings: strings)
+                }
+                SoundCard(viewModel: viewModel, strings: strings)
+                    .frame(height: MonitorPanelLayout.soundCardHeight)
             }
-            .padding(MonitorPanelLayout.contentInsets)
-            .frame(
-                width: MonitorPanelLayout.designWidth,
-                height: MonitorPanelLayout.designHeight,
-                alignment: .topLeading
-            )
+            PanelFooterRow(viewModel: viewModel, strings: strings)
         }
-        .frame(width: MonitorPanelLayout.designWidth, height: MonitorPanelLayout.designHeight)
-        .overlayPreferenceValue(PickerAnchorPreferenceKey.self) { anchors in
-            deviceDropdownOverlay(anchors: anchors)
-        }
-        .overlayPreferenceValue(SettingsAnchorPreferenceKey.self) { anchors in
-            settingsMenuOverlay(anchors: anchors)
-        }
-        .onChange(of: viewModel.panelOpenGeneration) { _, _ in
-            isSettingsMenuOpen = false
-            openDevicePicker = nil
+        .padding(.horizontal, MonitorPanelLayout.inset)
+        .frame(width: MonitorPanelLayout.panelWidth, height: MonitorPanelLayout.panelHeight)
+        .background { PanelChromeBackground() }
+        .overlayPreferenceValue(PanelMenuAnchors.self) { anchors in
+            if let menu = viewModel.activeMenu, let anchor = anchors[menu] {
+                GeometryReader { proxy in
+                    menuOverlay(menu, at: proxy[anchor])
+                }
+            }
         }
         .clipShape(MonitorTheme.panelShape)
-        .scaleEffect(MonitorPanelLayout.scale, anchor: .topLeading)
-        .frame(
-            width: MonitorPanelLayout.panelWidth,
-            height: MonitorPanelLayout.panelHeight,
-            alignment: .topLeading
-        )
         // 监控的启停由 MonitorPanelController 随面板显隐驱动（onAppear/onDisappear
         // 在窗口 orderOut 时不可靠），确保面板隐藏时彻底停掉轮询以降低功耗。
     }
@@ -102,150 +59,50 @@ struct ContentView: View {
 // MARK: - Layout
 
 private extension ContentView {
-    var upperMonitorCardGrid: some View {
-        VStack(spacing: MonitorPanelLayout.cardSpacing) {
-            HStack(spacing: MonitorPanelLayout.cardSpacing) {
-                CPUNetworkCard(
-                    viewModel: viewModel,
-                    strings: strings
-                )
-                .monitorCardCell(
-                    width: MonitorPanelLayout.cardWidth,
-                    height: MonitorPanelLayout.topGridCardHeight
-                )
-
-                StorageCard(
-                    viewModel: viewModel,
-                    strings: strings
-                )
-                .monitorCardCell(
-                    width: MonitorPanelLayout.cardWidth,
-                    height: MonitorPanelLayout.topGridCardHeight
-                )
-            }
-            .monitorCardRowSlot(height: MonitorPanelLayout.topGridCardHeight)
-
-            HStack(spacing: MonitorPanelLayout.cardSpacing) {
-                BatteryToolsCard(
-                    viewModel: viewModel,
-                    strings: strings
-                )
-                .monitorCardCell(
-                    width: MonitorPanelLayout.cardWidth,
-                    height: MonitorPanelLayout.bottomGridCardHeight
-                )
-
-                MemoryCard(
-                    viewModel: viewModel,
-                    strings: strings,
-                    titleTracking: sectionTitleTracking
-                )
-                .monitorCardCell(
-                    width: MonitorPanelLayout.cardWidth,
-                    height: MonitorPanelLayout.bottomGridCardHeight
-                )
-            }
-            .monitorCardRowSlot(height: MonitorPanelLayout.bottomGridCardHeight)
+    func cardRow(left: () -> some View, right: () -> some View) -> some View {
+        HStack(spacing: MonitorPanelLayout.cardGap) {
+            left().frame(width: MonitorPanelLayout.cardWidth)
+            right().frame(width: MonitorPanelLayout.cardWidth)
         }
-        .frame(height: MonitorPanelLayout.upperCardsHeight, alignment: .topLeading)
+        .frame(height: MonitorPanelLayout.gridCardHeight)
     }
 
-    var footerSection: some View {
-        PanelFooterRow(
-            viewModel: viewModel,
-            strings: strings,
-            isSettingsMenuOpen: $isSettingsMenuOpen,
-            openDevicePicker: $openDevicePicker
-        )
-    }
-}
-
-// MARK: - Floating Overlays
-
-private extension ContentView {
-    var outputDeviceLabels: [AudioDeviceLabel] {
-        AudioDeviceLabeler.labels(for: viewModel.outputDevices, language: viewModel.appLanguage)
-    }
-
-    var inputDeviceLabels: [AudioDeviceLabel] {
-        AudioDeviceLabeler.labels(for: viewModel.inputDevices, language: viewModel.appLanguage)
-    }
-
-    var launchAtLoginBinding: Binding<Bool> {
-        Binding(
-            get: { viewModel.launchAtLoginEnabled },
-            set: { viewModel.setLaunchAtLogin($0) }
-        )
-    }
-
-    @ViewBuilder
-    func deviceDropdownOverlay(anchors: [SoundDeviceKind: Anchor<CGRect>]) -> some View {
-        GeometryReader { proxy in
-            if let kind = openDevicePicker, let anchor = anchors[kind] {
-                let fieldRect = proxy[anchor]
-                let options = kind == .output ? outputDeviceLabels : inputDeviceLabels
-                let selectedID = kind == .output
-                    ? viewModel.selectedOutputDeviceID
-                    : viewModel.selectedInputDeviceID
-                let listHeight = PanelMenuList.height(optionCount: options.count)
-                let gap: CGFloat = 4
-                let listY = max(gap, fieldRect.minY - listHeight - gap)
-
-                ZStack(alignment: .topLeading) {
-                    dismissLayer { openDevicePicker = nil }
-
-                    PanelMenuList(
-                        options: options,
-                        selectedID: selectedID,
-                        colorScheme: colorScheme,
-                        palette: palette,
-                        onSelect: { label in
-                            switch kind {
-                            case .output:
-                                viewModel.selectOutputDevice(id: label.id)
-                            case .input:
-                                viewModel.selectInputDevice(id: label.id)
-                            }
-                            openDevicePicker = nil
-                        }
-                    )
-                    .frame(width: fieldRect.width)
-                    .offset(x: fieldRect.minX, y: listY)
+    func menuOverlay(_ menu: PanelMenu, at rect: CGRect) -> some View {
+        ZStack(alignment: .topLeading) {
+            Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture { viewModel.dismissMenu() }
+            switch menu {
+            case .settings:
+                // 沿左栏和声音卡片底边对齐，完整覆盖输入设备一行。
+                let height: CGFloat = 54
+                let bottom = rect.midY - MonitorPanelLayout.footerHeight / 2
+                PanelSettingsMenu(
+                    isOn: Binding(get: { viewModel.launchAtLoginEnabled }, set: viewModel.setLaunchAtLogin),
+                    title: strings.launchAtLogin, colorScheme: colorScheme, palette: palette
+                )
+                .frame(width: MonitorPanelLayout.cardWidth, height: height)
+                .offset(x: MonitorPanelLayout.inset, y: bottom - height)
+            case .device(let kind):
+                let output = kind == .output
+                let options = output ? viewModel.outputLabels : viewModel.inputLabels
+                let height = PanelMenuList.height(optionCount: options.count)
+                PanelMenuList(
+                    options: options,
+                    selectedID: output ? viewModel.selectedOutputDeviceID : viewModel.selectedInputDeviceID,
+                    colorScheme: colorScheme,
+                    palette: palette
+                ) { label in
+                    switch kind {
+                    case .output: viewModel.selectOutputDevice(id: label.id)
+                    case .input: viewModel.selectInputDevice(id: label.id)
+                    }
+                    viewModel.dismissMenu()
                 }
+                .frame(width: rect.width)
+                .offset(x: rect.minX, y: max(4, rect.minY - height - 4))
             }
         }
-    }
-
-    @ViewBuilder
-    func settingsMenuOverlay(anchors: [SettingsAnchor: Anchor<CGRect>]) -> some View {
-        GeometryReader { proxy in
-            if isSettingsMenuOpen, let anchor = anchors[.settingsButton] {
-                let buttonRect = proxy[anchor]
-                let menuWidth: CGFloat = 210
-                let menuHeight: CGFloat = 44
-
-                ZStack(alignment: .topLeading) {
-                    dismissLayer { isSettingsMenuOpen = false }
-
-                    PanelSettingsMenu(
-                        isOn: launchAtLoginBinding,
-                        title: strings.launchAtLogin,
-                        colorScheme: colorScheme,
-                        palette: palette
-                    )
-                    .frame(width: menuWidth, height: menuHeight)
-                    .offset(x: buttonRect.minX, y: buttonRect.minY - menuHeight - 4)
-                }
-            }
-        }
-    }
-
-    /// 铺满面板的透明层：点击浮层以外区域将其收起
-    func dismissLayer(onTap: @escaping () -> Void) -> some View {
-        Color.clear
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .contentShape(Rectangle())
-            .onTapGesture(perform: onTap)
     }
 }
 

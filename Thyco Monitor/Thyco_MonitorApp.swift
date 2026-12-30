@@ -35,8 +35,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusBarClickTime: TimeInterval = 0
     private let monitorViewModel = SystemMonitorViewModel()
     private let screenCleanController = ScreenCleanController()
-    private let typeRacingGameController = TypeRacingGameController()
-    private let speedTestPanelController = SpeedTestPanelController()
+    private let typeRacingGameController = CompanionPanelController(.game)
+    private let speedTestPanelController = CompanionPanelController(.speedTest)
     private lazy var panelController = MonitorPanelController(
         viewModel: monitorViewModel,
         statusItemButton: { [weak self] in self?.statusItem?.button }
@@ -51,8 +51,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panelController.configure()
         configureStatusItem()
         configureScreenClean()
-        configureTypeRacing()
-        configureSpeedTest()
+        configureCompanions()
 
         // 监听应用失去焦点事件（如 Cmd+Tab 切换到其他应用），自动关闭面板
         NotificationCenter.default.addObserver(
@@ -100,21 +99,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? .dark : .light
     }
 
-    private func configureTypeRacing() {
-        monitorViewModel.onPresentTypeRacing = { [weak self] in
+    private func configureCompanions() {
+        monitorViewModel.onPresentCompanion = { [weak self] kind in
             guard let self else { return }
-            self.typeRacingGameController.present(
-                colorScheme: self.currentColorScheme,
-                language: self.monitorViewModel.appLanguage,
-                beside: self.panelController.panel
-            )
-        }
-    }
-
-    private func configureSpeedTest() {
-        monitorViewModel.onPresentSpeedTest = { [weak self] in
-            guard let self else { return }
-            self.speedTestPanelController.present(
+            let controller = kind == .game ? self.typeRacingGameController : self.speedTestPanelController
+            controller.present(
                 colorScheme: self.currentColorScheme,
                 language: self.monitorViewModel.appLanguage,
                 beside: self.panelController.panel

@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 
 // MARK: - 浮层窗口角色
 //
@@ -8,10 +9,13 @@ import AppKit
 //   测速面板    `.floating`    — 与小游戏相同的伴随窗口
 //   清屏覆盖层  `.screenSaver` — 全屏遮罩，独立 NSWindow（见 ScreenCleanController）
 
-enum PanelWindowRole {
+enum CompanionPanelKind {
+    case game, speedTest
+}
+
+enum PanelWindowRole: Equatable {
     case monitor
-    case game
-    case speedTest
+    case companion(CompanionPanelKind)
 
     /// 应用角色对应的窗口语义（层级、key 策略、拖动、动画行为）。
     func apply(to panel: FloatingPanel) {
@@ -21,13 +25,11 @@ enum PanelWindowRole {
             // 主监控面板由 CoreAnimation (NSAnimationContext) 接管高精度淡入淡出，
             // 禁用系统 utilityWindow 动画，避免双重动画冲突与多余图层合成开销。
             panel.animationBehavior = .none
-            panel.becomesKeyOnlyIfNeeded = false
             panel.isMovableByWindowBackground = false
-        case .game, .speedTest:
+        case .companion:
             panel.level = .floating
             panel.animationBehavior = .utilityWindow
             panel.isMovableByWindowBackground = true
-            panel.becomesKeyOnlyIfNeeded = false
         }
     }
 }
@@ -52,8 +54,17 @@ final class FloatingPanel: NSPanel {
             defer: false
         )
         configureCommonProperties()
-        suppressesUnhandledKeyBeep = role == .game
+        suppressesUnhandledKeyBeep = role == .companion(.game)
         role.apply(to: self)
+    }
+
+    /// 三个面板的内容尺寸都已确定，禁止 SwiftUI 随数据刷新反复回传 preferredContentSize。
+    func host(_ content: some View, size: CGSize, wantsLayer: Bool = false) {
+        let hosting = NSHostingController(rootView: content)
+        hosting.sizingOptions = []
+        hosting.view.frame = NSRect(origin: .zero, size: size)
+        if wantsLayer { hosting.view.wantsLayer = true }
+        contentViewController = hosting
     }
 
     override func noResponder(for eventSelector: Selector) {
@@ -63,6 +74,7 @@ final class FloatingPanel: NSPanel {
 
     private func configureCommonProperties() {
         isFloatingPanel = true
+        becomesKeyOnlyIfNeeded = false
         collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         isOpaque = false
         backgroundColor = .clear

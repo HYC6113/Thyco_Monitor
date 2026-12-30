@@ -1,18 +1,17 @@
 import Foundation
 import IOKit
 import IOKit.ps
+import notify
 
 struct BatterySnapshot {
     let percentage: Int?
     let isCharging: Bool
     let chargingPowerWatts: Int?
-    let displayValue: String
 
     nonisolated static let unavailable = BatterySnapshot(
         percentage: nil,
         isCharging: false,
-        chargingPowerWatts: nil,
-        displayValue: "—"
+        chargingPowerWatts: nil
     )
 
     var chargingPowerDisplay: String? {
@@ -43,8 +42,7 @@ enum BatteryMonitor {
             return BatterySnapshot(
                 percentage: current,
                 isCharging: isPluggedIn,
-                chargingPowerWatts: isPluggedIn ? readChargingPowerWatts() : nil,
-                displayValue: "\(current)"
+                chargingPowerWatts: isPluggedIn ? readChargingPowerWatts() : nil
             )
         }
 
@@ -54,8 +52,9 @@ enum BatteryMonitor {
     /// 优先取 SMC 的 DC-IN 功率，其次退到电池服务的遥测数据；
     /// telemetry 短暂异常时返回 0W，避免用适配器额定功率造成「虚高后骤降」的错觉。
     nonisolated private static func readChargingPowerWatts() -> Int {
-        if let smcPower = SMCService.shared.dcInPower(), smcPower > 0 {
-            return Int(smcPower.rounded())
+        if let smcPower = SMCService.shared.dcInPower(), smcPower > 0,
+           let watts = Int(exactly: smcPower.rounded()) {
+            return watts
         }
 
         guard let service = matchingBatteryService() else { return 0 }
@@ -65,15 +64,13 @@ enum BatteryMonitor {
             if let watts = positiveInt(telemetry["SystemPowerIn"], maxValue: 500_000).flatMap(wattsFromMilliwatts) {
                 return watts
             }
-            if let watts = milliwatts(current: telemetry["SystemCurrentIn"], voltage: telemetry["SystemVoltageIn"])
-                .flatMap(wattsFromMilliwatts) {
+            if let watts = watts(current: telemetry["SystemCurrentIn"], voltage: telemetry["SystemVoltageIn"]) {
                 return watts
             }
         }
 
         if let charger = registryDictionary(service, key: "ChargerData"),
-           let watts = milliwatts(current: charger["ChargingCurrent"], voltage: charger["ChargingVoltage"])
-            .flatMap(wattsFromMilliwatts) {
+           let watts = watts(current: charger["ChargingCurrent"], voltage: charger["ChargingVoltage"]) {
             return watts
         }
 
@@ -88,11 +85,12 @@ enum BatteryMonitor {
             .takeRetainedValue() as? [String: Any]
     }
 
-    nonisolated private static func milliwatts(current: Any?, voltage: Any?) -> Int? {
+    nonisolated static func watts(current: Any?, voltage: Any?) -> Int? {
         guard let currentMilliAmps = positiveInt(current), let voltageMilliVolts = positiveInt(voltage) else {
             return nil
         }
-        return (currentMilliAmps * voltageMilliVolts) / 1000
+        let (product, overflow) = currentMilliAmps.multipliedReportingOverflow(by: voltageMilliVolts)
+        return overflow ? nil : wattsFromMilliwatts(product / 1000)
     }
 
     nonisolated private static func wattsFromMilliwatts(_ milliwatts: Int) -> Int? {
@@ -124,38 +122,28 @@ enum BatteryMonitor {
     }
 }
 
+/// IOPS 的同一电源变更通知。使用可注销的 token，避免反复创建 RunLoopSource 时遗留 Mach 端口。
+@MainActor
 final class BatteryPowerSourceObserver {
-    private var runLoopSource: CFRunLoopSource?
-    private var onChange: (() -> Void)?
+    private var token: Int32?
 
-    func start(onChange: @escaping () -> Void) {
+    func start(onChange: @escaping @MainActor @Sendable () -> Void) {
         stop()
-        self.onChange = onChange
-
-        let context = Unmanaged.passUnretained(self).toOpaque()
-        guard let unmanagedSource = IOPSNotificationCreateRunLoopSource({ context in
-            guard let context else { return }
-            let observer = Unmanaged<BatteryPowerSourceObserver>.fromOpaque(context).takeUnretainedValue()
-            observer.onChange?()
-        }, context) else {
-            return
+        var registration: Int32 = 0
+        let status = notify_register_dispatch(kIOPSTimeRemainingNotificationKey, &registration, .main) { [weak self] id in
+            MainActor.assumeIsolated {
+                if self?.token == id { onChange() }
+            }
         }
-
-        let source = unmanagedSource.takeRetainedValue()
-        runLoopSource = source
-        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        if status == NOTIFY_STATUS_OK { token = registration }
     }
 
     func stop() {
-        guard let runLoopSource else { return }
-        CFRunLoopRemoveSource(CFRunLoopGetMain(), runLoopSource, .commonModes)
-        self.runLoopSource = nil
-        onChange = nil
+        if let token { notify_cancel(token) }
+        token = nil
     }
 
     deinit {
-        MainActor.assumeIsolated {
-            stop()
-        }
+        if let token { notify_cancel(token) }
     }
 }

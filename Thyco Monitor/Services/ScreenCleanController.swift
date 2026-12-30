@@ -5,13 +5,15 @@ import SwiftUI
 final class ScreenCleanController {
     var onDismiss: (() -> Void)?
 
-    private var windows: [ScreenCleanWindow] = []
-    private var focusObservers: [NSObjectProtocol] = []
-    private var preferredKeyWindow: ScreenCleanWindow?
+    private var overlays = ScreenCleanOverlays()
+    private var focusObservers: [(NotificationCenter, NSObjectProtocol)] = []
+    private weak var preferredKeyWindow: NSWindow?
     private var didRaiseActivationPolicy = false
     private var focusReclaimGeneration: UInt = 0
     private(set) var isActive = false
     private var overlayLanguage: AppLanguage = .chs
+
+    isolated deinit { hide() }
 
     func setActive(_ active: Bool, language: AppLanguage = .chs) {
         overlayLanguage = language
@@ -32,42 +34,21 @@ final class ScreenCleanController {
             self?.dismiss()
         }
 
-        for screen in NSScreen.screens {
-            let window = ScreenCleanWindow(
-                contentRect: screen.frame,
-                styleMask: [.borderless, .fullSizeContentView],
-                backing: .buffered,
-                defer: false
-            )
-            window.level = .screenSaver
-            window.backgroundColor = .black
-            window.isOpaque = true
-            window.hasShadow = false
-            window.hidesOnDeactivate = false
-            window.isReleasedWhenClosed = false
-            window.animationBehavior = .none
-            // stationary 会让窗口像桌面一样不参与当前空间的 key window，切换桌面后按键进不来。
-            window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
-            let hostingView = NSHostingView(
-                rootView: ScreenCleanOverlayView(language: overlayLanguage) { [weak self] in
-                    self?.dismiss()
-                }
-            )
-            // 空的 sizingOptions 避免 SwiftUI 按内容理想尺寸把全屏遮罩缩成一小块。
-            hostingView.sizingOptions = []
-            hostingView.frame = NSRect(origin: .zero, size: screen.frame.size)
-            window.contentView = hostingView
-            window.setFrame(screen.frame, display: true)
-            windows.append(window)
-        }
-
-        orderWindowsFront()
+        updateScreens()
         // 菜单栏应用不属于任何一个桌面。切换桌面时系统会把键盘交给那边的前台应用，
         // 后台应用再调用 activate 也会被忽略，所以 ESC 要等到用户点击才恢复。
         // 遮罩先盖住屏幕，再临时成为普通前台应用，才能在各个桌面上保住键盘焦点。
         beginForegroundSession()
         orderWindowsFront()
         installFocusGuard()
+    }
+
+    private func updateScreens() {
+        guard isActive else { return }
+        overlays.update(frames: NSScreen.screens.map(\.frame), language: overlayLanguage) { [weak self] in
+            self?.dismiss()
+        }
+        orderWindowsFront()
     }
 
     private func dismiss() {
@@ -85,11 +66,7 @@ final class ScreenCleanController {
         removeFocusGuard()
         preferredKeyWindow = nil
 
-        for window in windows {
-            window.contentView = nil
-            window.orderOut(nil)
-        }
-        windows.removeAll()
+        overlays.removeAll()
         endForegroundSession()
     }
 
@@ -114,6 +91,7 @@ final class ScreenCleanController {
 
     /// 把鼠标所在屏幕的遮罩放到最前并设为 key，其余屏幕保持覆盖。
     private func orderWindowsFront() {
+        let windows = overlays.windows
         let mouse = NSEvent.mouseLocation
         let keyWindow = windows.first { $0.frame.contains(mouse) } ?? windows.first
         preferredKeyWindow = keyWindow
@@ -128,64 +106,29 @@ final class ScreenCleanController {
     /// 切换桌面不一定会让应用失活，但一定会让当前 key window 失效。两种情况都要抢回。
     private func installFocusGuard() {
         removeFocusGuard()
-        let reclaim: @Sendable (Notification) -> Void = { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.reclaimKeyboardFocus()
-            }
-        }
-        focusObservers.append(
-            NotificationCenter.default.addObserver(
-                forName: NSApplication.didResignActiveNotification,
-                object: nil,
-                queue: .main,
-                using: reclaim
-            )
-        )
-        focusObservers.append(
-            NotificationCenter.default.addObserver(
-                forName: NSApplication.didBecomeActiveNotification,
-                object: nil,
-                queue: .main,
-                using: reclaim
-            )
-        )
-        focusObservers.append(
-            NotificationCenter.default.addObserver(
-                forName: NSWindow.didResignKeyNotification,
-                object: nil,
-                queue: .main
-            ) { [weak self] _ in
+        func observe(_ name: Notification.Name, on center: NotificationCenter = .default,
+                     perform action: @escaping @MainActor (ScreenCleanController) -> Void) {
+            let token = center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
-                    guard let self, let window = self.preferredKeyWindow else { return }
-                    guard window.isKeyWindow == false else { return }
-                    self.reclaimKeyboardFocus()
+                    if let self { action(self) }
                 }
             }
-        )
-        focusObservers.append(
-            NSWorkspace.shared.notificationCenter.addObserver(
-                forName: NSWorkspace.activeSpaceDidChangeNotification,
-                object: nil,
-                queue: .main,
-                using: reclaim
-            )
-        )
-        focusObservers.append(
-            NSWorkspace.shared.notificationCenter.addObserver(
-                forName: NSWorkspace.didActivateApplicationNotification,
-                object: nil,
-                queue: .main,
-                using: reclaim
-            )
-        )
+            focusObservers.append((center, token))
+        }
+        observe(NSApplication.didChangeScreenParametersNotification) { $0.updateScreens() }
+        observe(NSWindow.didResignKeyNotification) {
+            if $0.preferredKeyWindow?.isKeyWindow == false { $0.reclaimKeyboardFocus() }
+        }
+        for name in [NSApplication.didResignActiveNotification, NSApplication.didBecomeActiveNotification] {
+            observe(name) { $0.reclaimKeyboardFocus() }
+        }
+        for name in [NSWorkspace.activeSpaceDidChangeNotification, NSWorkspace.didActivateApplicationNotification] {
+            observe(name, on: NSWorkspace.shared.notificationCenter) { $0.reclaimKeyboardFocus() }
+        }
     }
 
     private func removeFocusGuard() {
-        let workspaceCenter = NSWorkspace.shared.notificationCenter
-        for observer in focusObservers {
-            NotificationCenter.default.removeObserver(observer)
-            workspaceCenter.removeObserver(observer)
-        }
+        for (center, token) in focusObservers { center.removeObserver(token) }
         focusObservers.removeAll()
     }
 
@@ -269,6 +212,47 @@ extension NSApplication {
     }
 }
 
+/// 遮罩没有绑定屏幕的状态，复用已有窗口，只随屏幕数量增减窗口。
+@MainActor
+struct ScreenCleanOverlays {
+    private(set) var windows: [NSWindow] = []
+
+    mutating func update(frames: [NSRect], language: AppLanguage, onDismiss: @escaping () -> Void) {
+        while windows.count > frames.count {
+            windows.removeLast().orderOut(nil)
+        }
+        for (index, frame) in frames.enumerated() {
+            if index == windows.count {
+                let window = ScreenCleanWindow(
+                    contentRect: frame,
+                    styleMask: [.borderless, .fullSizeContentView],
+                    backing: .buffered,
+                    defer: false
+                )
+                window.level = .screenSaver
+                window.backgroundColor = .black
+                window.isOpaque = true
+                window.hasShadow = false
+                window.hidesOnDeactivate = false
+                window.isReleasedWhenClosed = false
+                window.animationBehavior = .none
+                window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+                let hosting = NSHostingView(rootView: ScreenCleanOverlayView(language: language, onDismiss: onDismiss))
+                hosting.sizingOptions = []
+                hosting.frame = NSRect(origin: .zero, size: frame.size)
+                window.contentView = hosting
+                windows.append(window)
+            }
+            windows[index].setFrame(frame, display: true)
+        }
+    }
+
+    mutating func removeAll() {
+        for window in windows { window.orderOut(nil) }
+        windows.removeAll()
+    }
+}
+
 /// 可成为 key 的全屏遮罩。普通无边框窗口默认不能取得键盘焦点。
 /// 不使用 NSPanel：面板会把窗口限制在菜单栏和程序坞之内，盖不住整块屏幕。
 private final class ScreenCleanWindow: NSWindow {
@@ -322,13 +306,14 @@ private struct ScreenCleanOverlayView: View {
                 .foregroundStyle(Color.white.opacity(isEscHovering ? 0.72 : 0.52))
                 .frame(width: 44, height: 24)
                 .background(
-                    Capsule(style: .continuous)
+                    Capsule()
                         .fill(Color.white.opacity(isEscHovering ? 0.14 : 0.08))
                 )
                 .overlay(
-                    Capsule(style: .continuous)
+                    Capsule()
                         .strokeBorder(Color.white.opacity(isEscHovering ? 0.38 : 0.24), lineWidth: 0.5)
                 )
+                .clipShape(Capsule())
         }
         .buttonStyle(.plain)
         .focusable(false)

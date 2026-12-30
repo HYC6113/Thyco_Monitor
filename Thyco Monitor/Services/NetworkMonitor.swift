@@ -47,28 +47,16 @@ nonisolated struct NetworkRateSampler {
 }
 
 /// 网络吞吐监控：读取接口累计字节数并按采样间隔计算速率。
-enum NetworkMonitor {
-    nonisolated(unsafe) private static var sampler = NetworkRateSampler()
-    /// 由 lock 保护，复用内核接口列表的存储空间。
-    nonisolated(unsafe) private static var interfaceBuffer: [UInt8] = []
-    nonisolated private static let lock = NSLock()
-    /// Wi-Fi 未关联时每秒都会走到动态存储回退路径，会话只建一次。
-    nonisolated(unsafe) private static let dynamicStore = SCDynamicStoreCreate(
-        nil, "com.thyco.monitor.network" as CFString, nil, nil
-    )
+nonisolated struct NetworkMonitor {
+    private var sampler = NetworkRateSampler()
+    private var interfaceBuffer: [UInt8] = []
+    /// 仅在 Wi-Fi 未关联时首次访问，当前采样会话内复用。
+    private var dynamicStore: SCDynamicStore?
 
-    nonisolated static func resetBaseline() {
-        lock.lock()
-        defer { lock.unlock() }
-        sampler = NetworkRateSampler()
-    }
-
-    nonisolated static func snapshot() -> NetworkSnapshot {
-        lock.lock()
-        defer { lock.unlock() }
-
+    mutating func snapshot() -> NetworkSnapshot {
+        let interfaces = readInterfaceBytes()
         let rate = sampler.sample(
-            interfaces: readInterfaceBytes(),
+            interfaces: interfaces,
             timestamp: ProcessInfo.processInfo.systemUptime
         )
 
@@ -79,7 +67,7 @@ enum NetworkMonitor {
         )
     }
 
-    nonisolated private static func isWiFiConnected() -> Bool {
+    private mutating func isWiFiConnected() -> Bool {
         guard let interface = CWWiFiClient.shared().interface(), interface.powerOn() else {
             return false
         }
@@ -91,7 +79,7 @@ enum NetworkMonitor {
         let airportInfo = hasChannel || !(ssid ?? "").isEmpty
             ? nil
             : wifiAssociationInfo(interfaceName: interface.interfaceName ?? "en0")
-        return wifiAssociationState(
+        return Self.wifiAssociationState(
             powerOn: true,
             hasChannel: hasChannel,
             ssid: ssid,
@@ -100,7 +88,7 @@ enum NetworkMonitor {
     }
 
     /// 仅凭「射频已开」不能判定联网；必须看到已关联 AP 的证据。纯函数便于属性验证历史误判。
-    nonisolated static func wifiAssociationState(
+    static func wifiAssociationState(
         powerOn: Bool,
         hasChannel: Bool,
         ssid: String?,
@@ -117,13 +105,16 @@ enum NetworkMonitor {
     }
 
     /// 通过 SystemConfiguration 读取 AirPort 状态；不依赖定位权限，CHANNEL 仅在已关联时出现。
-    nonisolated private static func wifiAssociationInfo(interfaceName: String) -> [String: Any]? {
+    private mutating func wifiAssociationInfo(interfaceName: String) -> [String: Any]? {
+        if dynamicStore == nil {
+            dynamicStore = SCDynamicStoreCreate(nil, "com.thyco.monitor.network" as CFString, nil, nil)
+        }
         guard let store = dynamicStore else { return nil }
         let key = "State:/Network/Interface/\(interfaceName)/AirPort" as CFString
         return SCDynamicStoreCopyValue(store, key) as? [String: Any]
     }
 
-    nonisolated private static func readInterfaceBytes() -> NetworkInterfaceCounters? {
+    private mutating func readInterfaceBytes() -> NetworkInterfaceCounters? {
         // getifaddrs 的 if_data 只有 32 位字节计数，必须使用 NET_RT_IFLIST2 的 if_data64。
         var mib: [Int32] = [CTL_NET, PF_ROUTE, 0, 0, NET_RT_IFLIST2, 0]
         var length = 0
@@ -157,7 +148,7 @@ nonisolated enum NetworkInterfaceReader {
                 var address = buffer.loadUnaligned(fromByteOffset: offset + infoSize, as: sockaddr_dl.self)
                 let isEthernet = address.sdl_family == UInt8(AF_LINK) && address.sdl_nlen >= 2
                     && withUnsafeBytes(of: &address.sdl_data) { $0[0] == UInt8(ascii: "e") && $0[1] == UInt8(ascii: "n") }
-                if isEthernet {
+                if isEthernet, info.ifm_index != 0 {
                     counters[UInt32(info.ifm_index)] = (info.ifm_data.ifi_obytes, info.ifm_data.ifi_ibytes)
                 }
             }

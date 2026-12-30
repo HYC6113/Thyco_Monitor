@@ -2,37 +2,37 @@ import Foundation
 import Observation
 
 enum SpeedTestPhase: Equatable {
-    case idle
-    case latency
-    case download
-    case upload
-    case finished
-    case failed
+    case idle, latency, download, upload, finished, failed
 }
 
 enum NetworkIdentityState: Equatable {
-    case loading
-    case ready
-    case failed
+    case loading, ready, failed
 }
 
 enum SpeedTestFailure: Equatable {
-    case offline
-    case timedOut
-    case generic
+    case offline, timedOut, generic
+}
+
+/// 同一个实时样本同时驱动进度弧、中心读数和下方统计。nil 表示尚未收到首个样本，0 是有效读数。
+struct SpeedTestReading {
+    let fraction: Double
+    let rate: (value: String, unit: String)
+
+    init(megabits: Double) {
+        fraction = SpeedTestMath.gaugeFraction(megabits: megabits)
+        rate = SpeedTestMath.formatByteRate(megabits: megabits)
+    }
 }
 
 @MainActor
 @Observable
 final class SpeedTestModel {
     private(set) var phase: SpeedTestPhase = .idle
-    private(set) var gaugeMegabits: Double = 0
-    private(set) var hasLiveSpeedSample = false
+    private(set) var liveSpeed: SpeedTestReading?
     private(set) var pingMilliseconds: Double?
     private(set) var jitterMilliseconds: Double?
     private(set) var downloadMegabits: Double?
     private(set) var uploadMegabits: Double?
-    private(set) var latencyProgress: Double = 0
     private(set) var livePing: Double?
     private(set) var failureReason: SpeedTestFailure?
     private(set) var info: PublicNetworkInfo?
@@ -50,9 +50,9 @@ final class SpeedTestModel {
 
     private let engine: SpeedTestEngine
     private let fetchIdentity: @Sendable () async -> PublicNetworkInfo?
-    private var identityTask: Task<Void, Never>?
-    private var candidatesTask: Task<SpeedTestCandidates?, Never>?
-    private var runTask: Task<Void, Never>?
+    @ObservationIgnored private var identityTask: Task<Void, Never>?
+    @ObservationIgnored private var candidatesTask: Task<SpeedTestCandidates?, Never>?
+    @ObservationIgnored private var runTask: Task<Void, Never>?
     private var runID = UUID()
     /// 仅当前刷新成功的出口可用于选服；界面上的 info 可以继续展示上次结果。
     private var historyPublicIP: String?
@@ -63,6 +63,12 @@ final class SpeedTestModel {
     ) {
         self.engine = engine
         self.fetchIdentity = fetchIdentity
+    }
+
+    deinit {
+        identityTask?.cancel()
+        candidatesTask?.cancel()
+        runTask?.cancel()
     }
 
     /// 面板打开时调用：刷新出口信息，同时预取节点目录，开测时不必再等最慢的目录请求。
@@ -109,19 +115,15 @@ final class SpeedTestModel {
         identityTask?.cancel()
         identityTask = nil
         isRefreshingIdentity = false
-        candidatesTask?.cancel()
-        candidatesTask = nil
         stopRun()
     }
 
     func applyPreviewFixture() {
         phase = .finished
-        gaugeMegabits = 86.4
         pingMilliseconds = 18
         jitterMilliseconds = 2.4
         downloadMegabits = 86.4
         uploadMegabits = 24.1
-        latencyProgress = 1
         identityState = .ready
         isRefreshingIdentity = false
         info = PublicNetworkInfo(
@@ -150,14 +152,56 @@ final class SpeedTestModel {
         jitterMilliseconds = nil
         downloadMegabits = nil
         uploadMegabits = nil
-        gaugeMegabits = 0
-        hasLiveSpeedSample = false
+        liveSpeed = nil
         livePing = nil
-        latencyProgress = 0
         failureReason = nil
         phase = .latency
-        runTask = Task { [weak self] in
-            await self?.run(id: id)
+        // 任务只持有本轮的引擎和预取。网络挂起期间允许最后一个面板释放模型并取消请求。
+        runTask = Task { [weak self, engine, candidatesTask] in
+            defer { if self?.runID == id { self?.runTask = nil } }
+            guard !Task.isCancelled else { return }
+            do {
+                // 预取仍在进行时等它完成，比重新请求目录更快。
+                let prefetched = await candidatesTask?.value
+                let selection = try await engine.resolveServer(prefetched: prefetched) { [weak self] in
+                    await self?.historyPublicIP
+                }
+                guard self?.isCurrent(id) == true else { return }
+                let server = selection.server
+                self?.server = server
+
+                let latency = try await engine.measureLatency(url: server.latencyURL) { [weak self] latest in
+                    guard let self, self.isCurrent(id) else { return }
+                    self.livePing = latest
+                }
+                guard self?.isCurrent(id) == true else { return }
+                self?.pingMilliseconds = latency.pingMilliseconds
+                self?.jitterMilliseconds = latency.jitterMilliseconds
+                self?.livePing = nil
+
+                let updateSpeed: @MainActor @Sendable (Double) -> Void = { [weak self] live in
+                    guard let self, self.isCurrent(id) else { return }
+                    self.liveSpeed = SpeedTestReading(megabits: live)
+                }
+                self?.phase = .download
+                let down = try await engine.measureDownload(from: server.downloadURL, onLive: updateSpeed)
+                guard self?.isCurrent(id) == true else { return }
+                engine.recordDownload(down, for: selection)
+                self?.downloadMegabits = down
+
+                self?.phase = .upload
+                self?.liveSpeed = nil
+                let up = try await engine.measureUpload(to: server.uploadURL, onLive: updateSpeed)
+                guard self?.isCurrent(id) == true else { return }
+                self?.uploadMegabits = up
+                self?.phase = .finished
+                self?.liveSpeed = nil
+            } catch {
+                guard self?.isCurrent(id) == true else { return }
+                self?.phase = .failed
+                self?.liveSpeed = nil
+                self?.failureReason = Self.failureReason(for: error)
+            }
         }
     }
 
@@ -170,65 +214,8 @@ final class SpeedTestModel {
         candidatesTask = nil
         guard isRunning else { return }
         phase = .idle
-        gaugeMegabits = 0
-        hasLiveSpeedSample = false
+        liveSpeed = nil
         livePing = nil
-    }
-
-    private func run(id: UUID) async {
-        defer {
-            if runID == id { runTask = nil }
-        }
-        do {
-            // 预取仍在进行时等它完成，比重新请求目录更快。
-            let prefetched = await candidatesTask?.value
-            let selection = try await engine.resolveServer(prefetched: prefetched) { [weak self] in
-                await self?.historyPublicIP
-            }
-            guard isCurrent(id) else { return }
-            let server = selection.server
-            self.server = server
-
-            let latency = try await engine.measureLatency(url: server.latencyURL) { [weak self] done, total, latest in
-                guard let self, self.isCurrent(id) else { return }
-                self.latencyProgress = Double(done) / Double(max(total, 1))
-                self.livePing = latest
-            }
-            guard isCurrent(id) else { return }
-            pingMilliseconds = latency.pingMilliseconds
-            jitterMilliseconds = latency.jitterMilliseconds
-            livePing = nil
-
-            phase = .download
-            gaugeMegabits = 0
-            hasLiveSpeedSample = false
-            let down = try await engine.measureDownload(from: server.downloadURL) { [weak self] live in
-                guard let self, self.isCurrent(id) else { return }
-                self.gaugeMegabits = live
-                self.hasLiveSpeedSample = true
-            }
-            guard isCurrent(id) else { return }
-            engine.recordDownload(down, for: selection)
-            downloadMegabits = down
-            gaugeMegabits = down
-
-            phase = .upload
-            gaugeMegabits = 0
-            hasLiveSpeedSample = false
-            let up = try await engine.measureUpload(to: server.uploadURL) { [weak self] live in
-                guard let self, self.isCurrent(id) else { return }
-                self.gaugeMegabits = live
-                self.hasLiveSpeedSample = true
-            }
-            guard isCurrent(id) else { return }
-            uploadMegabits = up
-            phase = .finished
-            gaugeMegabits = downloadMegabits ?? up
-        } catch {
-            guard isCurrent(id) else { return }
-            phase = .failed
-            failureReason = Self.failureReason(for: error)
-        }
     }
 
     private func isCurrent(_ id: UUID) -> Bool {

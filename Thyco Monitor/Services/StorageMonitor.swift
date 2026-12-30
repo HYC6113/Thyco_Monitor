@@ -2,13 +2,13 @@ import Foundation
 
 struct StorageSnapshot {
     let usageFraction: Double
-    let availableDisplay: String
+    let availableGBDisplay: String
     let usedDisplay: String
     let totalDisplay: String
 
     nonisolated static let unavailable = StorageSnapshot(
         usageFraction: 0,
-        availableDisplay: "—",
+        availableGBDisplay: "—",
         usedDisplay: "—",
         totalDisplay: "—"
     )
@@ -38,7 +38,7 @@ enum StorageMonitor {
 
             return StorageSnapshot(
                 usageFraction: Double(used) / Double(total),
-                availableDisplay: ByteFormatting.formatDecimalGB(available),
+                availableGBDisplay: ByteFormatting.decimalGBValue(available),
                 usedDisplay: ByteFormatting.formatDecimalGB(used),
                 totalDisplay: ByteFormatting.formatDecimalGB(total)
             )

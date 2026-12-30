@@ -3,260 +3,158 @@ import SwiftUI
 
 // MARK: - Reusable Components
 
-struct CircleIconButton: View {
-    enum Style {
-        case accent
-        case theme(isDark: Bool)
-    }
-
-    private static let diameter: CGFloat = 28
-    private static let iconPointSize: CGFloat = 11
-
-    let symbolName: String
-    let style: Style
-    var accent: Color = Color(hex: 0x0A84FF)
+/// 顶栏和底栏按钮只在悬停时显示衬底，点击范围保持固定。
+struct PanelIconButton: View {
+    let systemName: String
+    let tint: Color
+    var diameter: CGFloat = 24
     let action: () -> Void
 
-    @Environment(\.colorScheme) private var colorScheme
+    @State private var isHovering = false
 
     var body: some View {
         Button(action: action) {
-            switch style {
-            case .accent:
-                materialCircleIcon(foreground: accent, iconWeight: .heavy, gradientForeground: true)
-            case .theme(let isDark):
-                materialCircleIcon(foreground: isDark ? Color(hex: 0xFFD60A) : Color(hex: 0xFF9500))
-            }
+            Image(systemName: systemName)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(tint)
+                .frame(width: diameter, height: diameter)
+                .background(tint.opacity(isHovering ? 0.12 : 0), in: Circle())
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .frame(width: Self.diameter, height: Self.diameter)
-    }
-
-    private func materialCircleIcon(
-        foreground: Color,
-        iconWeight: Font.Weight = .semibold,
-        gradientForeground: Bool = false
-    ) -> some View {
-        Image(systemName: symbolName)
-            .font(.system(size: Self.iconPointSize, weight: iconWeight))
-            .foregroundStyle(
-                gradientForeground
-                    ? AnyShapeStyle(
-                        LinearGradient(
-                            colors: [foreground, foreground.opacity(0.85)],
-                            startPoint: .leading,
-                            endPoint: .trailing
-                        )
-                    )
-                    : AnyShapeStyle(foreground)
-            )
-            .frame(width: Self.diameter, height: Self.diameter)
-            .background {
-                Circle()
-                    .fill(.ultraThinMaterial)
-                    .overlay(
-                        Circle()
-                            .fill(
-                                colorScheme == .dark
-                                    ? MonitorDarkPalette.iconButtonOverlay
-                                    : MonitorLightPalette.iconButtonOverlay
-                            )
-                    )
-            }
-            .clipShape(Circle())
-            .overlay(
-                Circle()
-                    .strokeBorder(MonitorTheme.controlBorderColor(for: colorScheme), lineWidth: MonitorTheme.borderLineWidth)
-            )
+        .onHover { isHovering = $0 }
     }
 }
 
 struct MonitorCard<Content: View>: View {
     let colorScheme: ColorScheme
     var cornerRadius: CGFloat = MonitorTheme.cardCornerRadius
+    var inset: CGFloat = CardRhythm.inset
     @ViewBuilder let content: Content
-
-    init(
-        colorScheme: ColorScheme,
-        cornerRadius: CGFloat = MonitorTheme.cardCornerRadius,
-        @ViewBuilder content: () -> Content
-    ) {
-        self.colorScheme = colorScheme
-        self.cornerRadius = cornerRadius
-        self.content = content()
-    }
-
-    private var cardSurfaceFill: Color {
-        MonitorTheme.selectedSurfaceFill(for: colorScheme)
-    }
-
-    private var cardShape: RoundedRectangle {
-        MonitorTheme.continuousRect(cornerRadius)
-    }
 
     var body: some View {
         content
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .padding(CardRhythm.cardInset)
+            .padding(inset)
             .background {
-                cardShape
-                    .fill(.ultraThinMaterial)
-                    .overlay(
-                        cardShape
-                            .fill(cardSurfaceFill)
-                    )
+                CardSurface(shape: MonitorTheme.continuousRect(cornerRadius), colorScheme: colorScheme)
             }
-            .clipShape(cardShape)
-            .overlay {
-                cardShape
-                    .strokeBorder(
-                        MonitorTheme.cardBorderGradient(for: colorScheme),
-                        lineWidth: MonitorTheme.borderLineWidth
-                    )
-            }
-            .compositingGroup()
-            .monitorCardShadow(colorScheme: colorScheme)
     }
 }
 
-/// 卡片内的横向分隔细线
-struct CardSectionDivider: View {
-    let color: Color
+/// 主卡片和底栏胶囊共用底色、描边和阴影。
+struct CardSurface<S: InsettableShape>: View {
+    let shape: S
+    let colorScheme: ColorScheme
 
     var body: some View {
-        Rectangle()
-            .fill(color)
-            .frame(height: 0.5)
+        let palette = MonitorPalette.of(colorScheme)
+        shape.fill(palette.cardBase)
+            .shadow(color: .black.opacity(colorScheme == .dark ? 0.08 : 0.035), radius: 1.5, y: 1)
+            .overlay(shape.strokeBorder(palette.separator.opacity(0.55), lineWidth: MonitorTheme.borderLineWidth))
     }
 }
 
-/// 卡片内分栏用的竖向分隔细线
-struct CardColumnDivider: View {
+struct CardDivider: View {
     let color: Color
+    var axis: Axis = .horizontal
 
     var body: some View {
-        Rectangle()
-            .fill(color)
-            .frame(width: 0.5)
+        Rectangle().fill(color)
+            .frame(width: axis == .vertical ? 0.5 : nil, height: axis == .horizontal ? 0.5 : nil)
     }
 }
 
-struct BatteryChargingIcon: View {
-    let color: Color
-    var size: CGFloat = 10
-
-    var body: some View {
-        Image(systemName: "bolt.fill")
-            .font(.system(size: size, weight: .bold))
-            .foregroundStyle(color)
-            .frame(width: size, height: size)
-    }
-}
-
-struct LiveMetricBlock<LeadingAccessory: View>: View {
-    private static var accessoryIconSpacing: CGFloat { 3 }
-    private static var accessoryIconWidth: CGFloat { 10 }
-    /// 叠放模式下把图标移到数值左侧的固定偏移
-    private static var accessoryOverlayOffset: CGFloat { -(accessoryIconWidth + accessoryIconSpacing) }
-
-    let value: String
+/// 温度、风扇、电池和 CPU 读数共用半栏。充电图标叠在数字左侧，不影响标题和数字的居中位置。
+/// 在读数视图内取值，避免每秒更新触发整张卡片重新计算。
+struct LiveMetricBlock: View {
+    let value: () -> String
     let unit: String
     let label: String
     let palette: MonitorPalette
     var valueColor: Color?
-    var overlaysLeadingAccessory = false
-    @ViewBuilder private var leadingAccessory: () -> LeadingAccessory
-
-    init(
-        value: String,
-        unit: String,
-        label: String,
-        palette: MonitorPalette,
-        valueColor: Color? = nil,
-        overlaysLeadingAccessory: Bool = false,
-        @ViewBuilder leadingAccessory: @escaping () -> LeadingAccessory
-    ) {
-        self.value = value
-        self.unit = unit
-        self.label = label
-        self.palette = palette
-        self.valueColor = valueColor
-        self.overlaysLeadingAccessory = overlaysLeadingAccessory
-        self.leadingAccessory = leadingAccessory
-    }
-
-    @ViewBuilder
-    private var valueRow: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 2) {
-            Text(value)
-                .font(.system(size: 32, weight: .semibold, design: .rounded))
-                .foregroundStyle(valueColor ?? palette.primaryText)
-                .monospacedDigit()
-                .lineLimit(1)
-                .minimumScaleFactor(0.5)
-                .allowsTightening(true)
-            Text(unit)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(palette.secondaryText)
-                .fixedSize()
-        }
-    }
+    var charging = false
 
     var body: some View {
-        // 占满整个半栏并居中：标题位置由半栏中心决定，不再随数字宽度左右漂移。
-        VStack(alignment: .center, spacing: CardRhythm.labelGap) {
+        VStack(spacing: CardRhythm.labelGap) {
             Text(label)
-                .font(.system(size: 10, weight: .medium))
+                .font(MonitorTheme.labelFont)
                 .foregroundStyle(palette.secondaryText)
-
-            if overlaysLeadingAccessory {
-                valueRow
-                    .overlay(alignment: .leading) {
-                        leadingAccessory()
-                            .offset(x: Self.accessoryOverlayOffset)
+            MetricValue(value: value(), unit: unit, palette: palette, valueColor: valueColor)
+                .overlay(alignment: .leading) {
+                    if charging {
+                        Image(systemName: "bolt.fill")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(valueColor ?? palette.statusGreen)
+                            .frame(width: 10, height: 10)
+                            .offset(x: -11)
                     }
-            } else {
-                valueRow
-            }
+                }
         }
         .frame(maxWidth: .infinity)
     }
 }
 
-extension LiveMetricBlock where LeadingAccessory == EmptyView {
-    init(
-        value: String,
-        unit: String,
-        label: String,
-        palette: MonitorPalette,
-        valueColor: Color? = nil
-    ) {
-        self.init(
-            value: value,
-            unit: unit,
-            label: label,
-            palette: palette,
-            valueColor: valueColor,
-            leadingAccessory: { EmptyView() }
-        )
+struct MetricValue: View {
+    let value: String
+    let unit: String
+    let palette: MonitorPalette
+    var valueColor: Color?
+    var spacing: CGFloat = 3
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: spacing) {
+            Text(value)
+                .font(MonitorTheme.metricFont)
+                .foregroundStyle(valueColor ?? palette.primaryText)
+                .lineLimit(1)
+                .minimumScaleFactor(0.5)
+                .allowsTightening(true)
+            Text(unit)
+                .font(MonitorTheme.controlFont)
+                .foregroundStyle(valueColor ?? palette.secondaryText)
+                .fixedSize()
+        }
+        // 风扇转速过长时数字会缩小。按文字基线对齐，避免整行随位数上下跳。
+        .alignmentGuide(VerticalAlignment.center) { $0[.firstTextBaseline] - 9 }
+        .frame(height: 32)
     }
 }
 
-struct StorageStatItem: View {
-    let label: String
+/// 保留格式化后的完整读数，只把最后的单位设为次要文字。缺少读数时原样显示占位符。
+private struct ByteReading: View {
     let value: String
+    let unitColor: Color
+
+    var body: some View {
+        if let space = value.lastIndex(of: " ") {
+            let unit = Text(value[space...])
+                .font(MonitorTheme.captionFont)
+                .foregroundStyle(unitColor)
+            Text("\(value[..<space])\(unit)")
+        } else {
+            Text(verbatim: value)
+        }
+    }
+}
+
+/// 上传、下载和磁盘统计使用相同的标题间距和数字基线。
+struct ByteMetricBlock: View {
+    let label: String
+    let value: () -> String
     let palette: MonitorPalette
-    var alignment: HorizontalAlignment = .leading
+    var alignment: HorizontalAlignment = .center
 
     var body: some View {
         VStack(alignment: alignment, spacing: 2) {
             Text(label)
-                .font(.system(size: 10, weight: .medium))
+                .font(MonitorTheme.captionFont)
                 .foregroundStyle(palette.secondaryText)
-            Text(value)
-                .font(.system(size: 11, weight: .medium))
+            ByteReading(value: value(), unitColor: palette.secondaryText)
+                .font(MonitorTheme.readingFont)
                 .foregroundStyle(palette.primaryText)
-                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.83)
         }
     }
 }
@@ -275,30 +173,20 @@ struct StorageCleanerLaunchButton: View {
 
     private var isConfigured: Bool { appName != nil }
 
-    private static let textMaxWidth: CGFloat = 76
-    private static let iconTextSpacing: CGFloat = 3
-    private static let contentWidth: CGFloat = 14 + iconTextSpacing + textMaxWidth
-
     var body: some View {
         Button(action: onOpen) {
-            HStack(spacing: Self.iconTextSpacing) {
+            HStack(spacing: 4) {
                 iconView
                 Text(appName ?? strings.pickCleanerApp)
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(MonitorTheme.labelFont)
                     .foregroundStyle(isConfigured ? palette.primaryText : palette.accent)
                     .lineLimit(1)
                     .truncationMode(.tail)
-                    .frame(maxWidth: Self.textMaxWidth)
             }
-            .frame(width: Self.contentWidth, alignment: .center)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(buttonBackground)
-            .clipShape(MonitorTheme.controlShape)
-            .overlay(
-                MonitorTheme.controlShape
-                    .strokeBorder(MonitorTheme.subtleBorderColor(for: colorScheme), lineWidth: MonitorTheme.borderLineWidth)
-            )
+            .padding(.horizontal, 8)
+            .frame(minWidth: 96, minHeight: CardRhythm.controlHeight)
+            .background(buttonBackground, in: MonitorTheme.controlShape)
+            .contentShape(MonitorTheme.controlShape)
         }
         .buttonStyle(.plain)
         .help(isConfigured ? strings.openCleanerApp : strings.pickCleanerApp)
@@ -320,12 +208,12 @@ struct StorageCleanerLaunchButton: View {
             Image(nsImage: appIcon)
                 .resizable()
                 .interpolation(.high)
-                .frame(width: 14, height: 14)
+                .frame(width: 12, height: 12)
         } else {
             Image(systemName: "plus.app")
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(palette.accent)
-                .frame(width: 14, height: 14)
+                .frame(width: 12, height: 12)
         }
     }
 
@@ -334,26 +222,6 @@ struct StorageCleanerLaunchButton: View {
         return colorScheme == .dark
             ? Color.white.opacity(0.10)
             : Color.black.opacity(0.07)
-    }
-}
-
-struct NetworkThroughput: View {
-    let label: String
-    let value: String
-    let palette: MonitorPalette
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: CardRhythm.labelGap) {
-            Text(label)
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(palette.secondaryText)
-            Text(value)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(palette.primaryText)
-                .monospacedDigit()
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.leading, 10)
     }
 }
 
@@ -369,9 +237,9 @@ struct TypeRacingEntryButton: View {
                 Image(systemName: "steeringwheel")
                     .font(.system(size: 10, weight: .semibold))
                 Text("Type Racing")
-                    .font(.system(size: 10, weight: .medium))
+                    .font(MonitorTheme.labelFont)
             }
-            .foregroundStyle(isHovering ? palette.accent : palette.secondaryText.opacity(0.88))
+            .foregroundStyle(isHovering ? palette.accent : palette.secondaryText)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -381,278 +249,86 @@ struct TypeRacingEntryButton: View {
 }
 
 struct ToggleRow: View {
-    private static let switchHorizontalScale: CGFloat = 1.14
-
     let title: String
     @Binding var isOn: Bool
-    var showDivider: Bool = false
     let palette: MonitorPalette
 
     var body: some View {
         HStack(spacing: 8) {
             Text(title)
-                .font(.system(size: 12, weight: .medium))
+                .font(MonitorTheme.controlFont)
                 .foregroundStyle(palette.primaryText)
             Spacer(minLength: 8)
             Toggle("", isOn: $isOn)
                 .toggleStyle(.switch)
                 .controlSize(.mini)
                 .labelsHidden()
-                .scaleEffect(x: Self.switchHorizontalScale, y: 1.0, anchor: .trailing)
                 .accessibilityLabel(title)
         }
-        .padding(.vertical, CardRhythm.rowGap)
-        .overlay(alignment: .bottom) {
-            if showDivider {
-                Rectangle()
-                    .fill(palette.cardBorder)
-                    .frame(height: 0.5)
-            }
-        }
-    }
-}
-
-struct MemoryPressureIndicator: View {
-    let level: MemoryPressureLevel
-    let accessibilityLabel: String
-
-    @Environment(\.colorScheme) private var colorScheme
-
-    private static let diameter: CGFloat = 10
-
-    private var indicatorColor: Color {
-        switch level {
-        case .normal:
-            MonitorTheme.positiveGreen(for: colorScheme)
-        case .warn:
-            colorScheme == .dark ? Color(hex: 0xFFD60A) : Color(hex: 0xFF9F0A)
-        case .critical:
-            colorScheme == .dark ? Color(hex: 0xFF453A) : Color(hex: 0xFF3B30)
-        }
-    }
-
-    var body: some View {
-        Circle()
-            .fill(indicatorColor)
-            .frame(width: Self.diameter, height: Self.diameter)
-            .overlay {
-                Circle()
-                    .strokeBorder(
-                        MonitorTheme.subtleBorderColor(for: colorScheme),
-                        lineWidth: MonitorTheme.borderLineWidth
-                    )
-            }
-            .accessibilityLabel(accessibilityLabel)
+        .frame(height: CardRhythm.controlHeight)
     }
 }
 
 struct MemoryColumn: View {
     let title: String
-    let titleTracking: CGFloat
     let entries: [MemoryMetric]
     let strings: MonitorStrings
     let palette: MonitorPalette
+    var pressure: MemoryPressureLevel?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(title)
-                .font(.system(size: 10, weight: .bold))
-                .foregroundStyle(.secondary)
-                .tracking(titleTracking)
+                .font(MonitorTheme.labelFont)
+                .foregroundStyle(palette.secondaryText)
                 .lineLimit(1)
-                .padding(.bottom, CardRhythm.memoryHeaderBottomSpacing)
+                .minimumScaleFactor(0.9)
+                .frame(height: 23, alignment: .leading)
 
-            ForEach(entries.indices, id: \.self) { index in
-                let entry = entries[index]
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Text(strings.memoryLabel(for: entry.key))
-                        .foregroundStyle(palette.secondaryText)
-                        .font(.system(size: 11, weight: .regular))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .layoutPriority(0)
-                    Spacer(minLength: 4)
-                    Text(entry.value)
-                        .font(.system(size: 12, weight: .semibold))
+            ForEach(entries) { entry in
+                HStack(alignment: .firstTextBaseline, spacing: 0) {
+                    label(strings.memoryLabel(for: entry.key))
+                    ByteReading(value: entry.value, unitColor: palette.secondaryText)
+                        .font(MonitorTheme.labelFont)
                         .foregroundStyle(palette.primaryText)
                         .monospacedDigit()
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .layoutPriority(1)
+                        .fixedSize()
                 }
-                .frame(minHeight: CardRhythm.memoryRowMinHeight, alignment: .center)
-                .overlay(alignment: .bottom) {
-                    if index < entries.count - 1 {
-                        Rectangle()
-                            .fill(palette.cardBorder)
-                            .frame(height: 0.5)
-                    }
+                .frame(height: CardRhythm.memoryRowHeight)
+            }
+            if let pressure {
+                HStack(spacing: 0) {
+                    label(strings.memoryPressure)
+                    Circle()
+                        .fill(palette.memoryPressureColor(pressure))
+                        .overlay(Circle().strokeBorder(palette.separator, lineWidth: MonitorTheme.borderLineWidth))
+                        .frame(width: 8, height: 8)
                 }
+                .frame(height: CardRhythm.memoryRowHeight)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(strings.memoryPressureLabel(for: pressure))
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
-}
 
-/// 语言切换轨道的底色。选中分段叠在这层上面，圆形按钮也用同一层做底，避免材质采样不同导致颜色漂移。
-struct LanguageTrackBackdrop<S: InsettableShape>: View {
-    let colorScheme: ColorScheme
-    var shape: S
-
-    private var trackSurfaceFill: Color {
-        colorScheme == .dark
-            ? MonitorDarkPalette.languageTrackFill
-            : MonitorLightPalette.languageTrackFill
-    }
-
-    var body: some View {
-        shape
-            .fill(.ultraThinMaterial)
-            .overlay(shape.fill(trackSurfaceFill))
-    }
-}
-
-struct LanguageTrackCapsuleChrome: ViewModifier {
-    let colorScheme: ColorScheme
-
-    func body(content: Content) -> some View {
-        content
-            .padding(2)
-            .background {
-                LanguageTrackBackdrop(colorScheme: colorScheme, shape: MonitorTheme.capsuleShape)
-            }
-            .clipShape(MonitorTheme.capsuleShape)
-            .overlay {
-                MonitorTheme.capsuleShape
-                    .strokeBorder(
-                        MonitorTheme.capsuleBorderGradient(for: colorScheme),
-                        lineWidth: MonitorTheme.borderLineWidth
-                    )
-            }
-            .shadow(
-                color: Color.black.opacity(colorScheme == .dark ? 0.12 : 0.05),
-                radius: 2.5,
-                x: 0,
-                y: 1
-            )
-    }
-}
-
-extension View {
-    func languageTrackCapsuleChrome(colorScheme: ColorScheme) -> some View {
-        modifier(LanguageTrackCapsuleChrome(colorScheme: colorScheme))
-    }
-}
-
-/// 语言切换中「已选中」分段的毛玻璃与填充样式
-struct LanguageSelectedSurface<S: InsettableShape>: View {
-    let colorScheme: ColorScheme
-    var shape: S
-
-    private var selectedSurfaceFill: Color {
-        MonitorTheme.selectedSurfaceFill(for: colorScheme)
-    }
-
-    var body: some View {
-        shape
-            .fill(.ultraThinMaterial)
-            .overlay(shape.fill(selectedSurfaceFill))
-            .overlay(
-                shape.strokeBorder(
-                    colorScheme == .dark
-                        ? Color.white.opacity(0.06)
-                        : Color.black.opacity(0.07),
-                    lineWidth: MonitorTheme.borderLineWidth
-                )
-            )
-    }
-}
-
-/// 「更多」与测速入口共用，保证尺寸、描边和选中色一致。
-private struct FooterCircleIconButton: View {
-    let systemName: String
-    let colorScheme: ColorScheme
-    let primaryText: Color
-    var accessibilityLabel: String?
-    let action: () -> Void
-
-    /// 与原先「20pt 内容 + 轨道 2pt 内边距」的外径一致
-    private let diameter: CGFloat = 24
-    private let iconPointSize: CGFloat = 12
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: systemName)
-                .font(.system(size: iconPointSize, weight: .semibold))
-                .symbolRenderingMode(.monochrome)
-                .foregroundStyle(primaryText)
-                .frame(width: diameter, height: diameter)
-                .background {
-                    LanguageSelectedSurface(colorScheme: colorScheme, shape: Circle())
-                }
-                .clipShape(Circle())
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(primaryText)
-        .monitorControlShadow(colorScheme: colorScheme)
-        .modifier(OptionalAccessibilityLabel(label: accessibilityLabel))
-    }
-}
-
-private struct OptionalAccessibilityLabel: ViewModifier {
-    let label: String?
-
-    func body(content: Content) -> some View {
-        if let label {
-            content.accessibilityLabel(label)
-        } else {
-            content
-        }
-    }
-}
-
-/// 底部设置按钮：整圈颜色与语言切换的选中分段一致
-struct FooterSettingsButton: View {
-    let isMenuOpen: Bool
-    let colorScheme: ColorScheme
-    let primaryText: Color
-    let action: () -> Void
-
-    var body: some View {
-        FooterCircleIconButton(
-            systemName: isMenuOpen ? "ellipsis.circle.fill" : "ellipsis.circle",
-            colorScheme: colorScheme,
-            primaryText: primaryText,
-            action: action
-        )
-    }
-}
-
-/// 底部测速入口：尺寸、样式、颜色与「更多」一致
-struct FooterSpeedTestButton: View {
-    let colorScheme: ColorScheme
-    let primaryText: Color
-    let accessibilityLabel: String
-    let action: () -> Void
-
-    var body: some View {
-        FooterCircleIconButton(
-            systemName: "globe",
-            colorScheme: colorScheme,
-            primaryText: primaryText,
-            accessibilityLabel: accessibilityLabel,
-            action: action
-        )
+    private func label(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 9.5))
+            .foregroundStyle(palette.secondaryText)
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.trailing, 3)
     }
 }
 
 struct LanguageSegmentedControl: View {
     @Binding var selection: AppLanguage
     let colorScheme: ColorScheme
-    let palette: MonitorPalette
 
     var body: some View {
+        let palette = MonitorPalette.of(colorScheme)
         HStack(spacing: 0) {
             ForEach(AppLanguage.allCases, id: \.self) { language in
                 Button {
@@ -661,60 +337,44 @@ struct LanguageSegmentedControl: View {
                     }
                 } label: {
                     Text(language.segmentTitle)
-                        .font(.system(size: 10, weight: selection == language ? .semibold : .medium))
-                        .foregroundStyle(selection == language ? palette.primaryText : palette.tertiaryText)
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 4)
+                        .font(.system(size: 9, weight: selection == language ? .semibold : .medium))
+                        .foregroundStyle(selection == language ? palette.primaryText : palette.panelText)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background {
                             if selection == language {
-                                LanguageSelectedSurface(colorScheme: colorScheme, shape: MonitorTheme.capsuleShape)
+                                CardSurface(shape: Capsule(style: .circular), colorScheme: colorScheme)
                             }
                         }
-                        .contentShape(MonitorTheme.capsuleShape)
+                        .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
             }
         }
-        .languageTrackCapsuleChrome(colorScheme: colorScheme)
-    }
-}
-
-/// 悬浮菜单（设备下拉 / 设置浮层）统一的毛玻璃外框：
-/// 同材质 + 同底色 tint + 同描边 + 同投影，避免两处浮层观感漂移。
-struct FloatingMenuChrome: ViewModifier {
-    let colorScheme: ColorScheme
-
-    private var overlayFill: Color {
-        colorScheme == .dark
-            ? MonitorDarkPalette.cardBase.opacity(MonitorDarkPalette.menuListOverlayOpacity)
-            : MonitorLightPalette.panelBase.opacity(MonitorLightPalette.menuListOverlayOpacity)
-    }
-
-    func body(content: Content) -> some View {
-        content
-            .background {
-                MonitorTheme.controlShape
-                    .fill(.thinMaterial)
-                    .overlay(
-                        MonitorTheme.controlShape.fill(overlayFill)
-                    )
-            }
-            .clipShape(MonitorTheme.controlShape)
-            .overlay {
-                MonitorTheme.controlShape
-                    .strokeBorder(
-                        MonitorTheme.menuListBorderGradient(for: colorScheme),
-                        lineWidth: MonitorTheme.borderLineWidth
-                    )
-            }
-            .compositingGroup()
-            .monitorMenuListShadow(colorScheme: colorScheme)
+        .padding(2)
+        .footerCapsuleFrame()
+        .background(palette.track, in: Capsule(style: .circular))
     }
 }
 
 extension View {
+    func panelControlGroup(_ palette: MonitorPalette) -> some View {
+        padding(.horizontal, 8)
+            .background(palette.controlBackground, in: MonitorTheme.controlShape)
+    }
+
+    /// 底栏两端保持同宽同高，切换语言或功率变化时外形不变。
+    func footerCapsuleFrame() -> some View {
+        frame(width: 82, height: 22)
+    }
+
     func floatingMenuChrome(colorScheme: ColorScheme) -> some View {
-        modifier(FloatingMenuChrome(colorScheme: colorScheme))
+        let palette = MonitorPalette.of(colorScheme)
+        let shape = MonitorTheme.continuousRect(9)
+        return clipShape(shape).background {
+            shape.fill(palette.cardBase)
+                .overlay(shape.strokeBorder(palette.separator, lineWidth: MonitorTheme.borderLineWidth))
+                .shadow(color: .black.opacity(colorScheme == .dark ? 0.34 : 0.14), radius: 7, y: 2)
+        }
     }
 }
 
@@ -727,7 +387,7 @@ struct PanelHoverTooltipBubble: View {
 
     var body: some View {
         Text(text)
-            .font(.system(size: 11, weight: .bold))
+            .font(MonitorTheme.labelFont)
             .foregroundStyle(colorScheme == .dark ? Color(white: 0.12) : Color.white)
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
@@ -755,49 +415,49 @@ struct PanelCapsuleSlider: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var isHovering = false
-    @State private var isDragging = false
-
-    private let trackHeight: CGFloat = MonitorTheme.sliderTrackHeight
+    @GestureState private var isDragging = false
 
     var body: some View {
         GeometryReader { geometry in
-            let width = max(geometry.size.width, 1)
-            let rangeSpan = max(range.upperBound - range.lowerBound, 0.001)
-            let normalizedValue = (value - range.lowerBound) / rangeSpan
-            let clampedNormalized = min(max(normalizedValue, 0), 1)
-            let fillWidth = width * CGFloat(clampedNormalized)
+            // 可点击区域比色条左右各宽 1pt，单击最靠边的像素也能取到极值。
+            let inset: CGFloat = 1
+            let width = max(1, geometry.size.width - 2 * inset)
+            let span = range.upperBound - range.lowerBound
+            let fraction = min(max((value - range.lowerBound) / span, 0), 1)
+            let fillWidth = width * fraction
 
             ZStack(alignment: .leading) {
-                MonitorTheme.capsuleShape
-                    .fill(colorScheme == .dark ? MonitorDarkPalette.sliderTrackFill : Color.black.opacity(0.08))
-                    .frame(height: trackHeight)
-
-                MonitorTheme.capsuleShape
-                    .fill(accent)
-                    .frame(width: max(0, fillWidth), height: trackHeight)
+                Capsule()
+                    .fill(MonitorPalette.of(colorScheme).track)
+                    .overlay(alignment: .leading) {
+                        Capsule().fill(accent).frame(width: fillWidth)
+                    }
+                    .frame(height: MonitorTheme.sliderTrackHeight)
+                    .clipShape(Capsule())
+                    .padding(.horizontal, inset)
 
                 if showTooltip && (isHovering || isDragging) {
                     PanelHoverTooltipBubble(text: "\(Int(value) > 0 ? "+" : "")\(Int(value))")
-                        .position(x: fillWidth, y: geometry.size.height / 2 - 16)
+                        .position(x: inset + fillWidth, y: geometry.size.height / 2 - 16)
                         .transition(.scale(scale: 0.8).combined(with: .opacity))
                 }
             }
             .frame(height: geometry.size.height)
             .contentShape(Rectangle())
             .onHover { hovering in
+                guard showTooltip else { return }
                 withAnimation(.spring(response: 0.2, dampingFraction: 0.7)) {
                     isHovering = hovering
                 }
             }
             .gesture(
                 DragGesture(minimumDistance: 0)
-                    .onChanged { gesture in
-                        isDragging = true
-                        let newValue = (gesture.location.x / width) * rangeSpan + range.lowerBound
-                        value = min(max(newValue, range.lowerBound), range.upperBound)
+                    .updating($isDragging) { _, dragging, _ in
+                        if showTooltip { dragging = true }
                     }
-                    .onEnded { _ in
-                        isDragging = false
+                    .onChanged { gesture in
+                        let newValue = (gesture.location.x - inset) / width * span + range.lowerBound
+                        value = min(max(newValue, range.lowerBound), range.upperBound)
                     }
             )
         }
@@ -827,36 +487,36 @@ struct PanelSettingsMenu: View {
 
     var body: some View {
         ToggleRow(title: title, isOn: $isOn, palette: palette)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
+            .padding(.horizontal, 10)
+            .frame(maxHeight: .infinity)
             .floatingMenuChrome(colorScheme: colorScheme)
     }
 }
 
-/// 设备名在前，区分信息靠后且不被截断，窄面板里同名设备仍能看清差别。
+/// 同名设备优先保留区分信息。极长标识从中间省略，保留开头和末尾的序号。
 struct AudioDeviceTitleText: View {
     let name: String
     let qualifier: String?
     let nameColor: Color
     let qualifierColor: Color
-    var nameWeight: Font.Weight = .medium
-    var qualifierWeight: Font.Weight = .medium
+    var nameWeight: Font.Weight = .regular
 
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
             Text(name)
-                .font(.system(size: 12, weight: nameWeight))
+                .font(.system(size: 11, weight: nameWeight))
                 .foregroundStyle(nameColor)
                 .lineLimit(1)
                 .truncationMode(.tail)
-                .frame(minWidth: 0, alignment: .leading)
+                .frame(minWidth: 30, alignment: .leading)
 
             if let qualifier, !qualifier.isEmpty {
                 Text("· \(qualifier)")
-                    .font(.system(size: 12, weight: qualifierWeight))
+                    .font(.system(size: 10))
                     .foregroundStyle(qualifierColor)
                     .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
+                    .minimumScaleFactor(0.85)
+                    .truncationMode(.middle)
                     .layoutPriority(1)
             }
         }
@@ -865,7 +525,7 @@ struct AudioDeviceTitleText: View {
 
 /// 与面板风格统一的设备选择下拉列表（替代系统 NSMenu 弹窗）
 struct PanelMenuList: View {
-    static let rowHeight: CGFloat = 28
+    static let rowHeight = CardRhythm.controlHeight
     static let maxVisibleRows = 6
 
     /// 下拉列表在给定选项数下的高度（含内边距）
@@ -894,7 +554,7 @@ struct PanelMenuList: View {
     }
 
     private var rows: some View {
-        VStack(spacing: 1) {
+        VStack(spacing: 0) {
             ForEach(options) { option in
                 rowView(option)
             }
@@ -910,27 +570,26 @@ struct PanelMenuList: View {
             AudioDeviceTitleText(
                 name: option.name,
                 qualifier: option.qualifier,
-                nameColor: isSelected ? palette.accent : palette.primaryText,
-                qualifierColor: isSelected ? palette.accent : palette.secondaryText,
-                nameWeight: isSelected ? .semibold : .regular,
-                qualifierWeight: isSelected ? .semibold : .medium
+                nameColor: palette.primaryText,
+                qualifierColor: palette.secondaryText,
+                nameWeight: isSelected ? .medium : .regular
             )
             .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
             if isSelected {
-                Image(systemName: "checkmark.circle")
-                    .font(.system(size: 12, weight: .bold))
+                Image(systemName: "checkmark")
+                    .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(palette.accent)
                     .layoutPriority(1)
             }
         }
-        .padding(.horizontal, 8)
+        .padding(.horizontal, 4)
         .frame(height: Self.rowHeight)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
             ZStack {
                 if isSelected {
                     MonitorTheme.minorShape
-                        .fill(palette.accent.opacity(colorScheme == .dark ? 0.16 : 0.10))
+                        .fill(palette.accent.opacity(colorScheme == .dark ? 0.17 : 0.09))
                 }
                 if isHovered {
                     MonitorTheme.minorShape
@@ -947,7 +606,11 @@ struct PanelMenuList: View {
             }
         }
         .onTapGesture { onSelect(option) }
+        .accessibilityElement(children: .ignore)
+        .help(option.accessibilityText)
         .accessibilityLabel(option.accessibilityText)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { onSelect(option) }
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
@@ -959,18 +622,14 @@ struct PanelValuePill: View {
 
     var body: some View {
         Button(action: action) {
+            let palette = MonitorPalette.of(colorScheme)
             Text(text)
-                .font(.system(size: 11, weight: .semibold, design: .rounded))
-                .padding(.vertical, 3)
-                .padding(.horizontal, 8)
-                .background(colorScheme == .dark ? MonitorDarkPalette.valuePillFill : Color.black.opacity(0.06))
-                .clipShape(MonitorTheme.capsuleShape)
-                .overlay(
-                    MonitorTheme.capsuleShape
-                        .strokeBorder(MonitorTheme.subtleBorderColor(for: colorScheme), lineWidth: MonitorTheme.borderLineWidth)
-                )
-                .foregroundStyle(.secondary)
+                .font(.system(size: 10, weight: .medium))
                 .monospacedDigit()
+                .foregroundStyle(palette.primaryText)
+                .frame(width: 38, height: 17)
+                .background(palette.controlBackground, in: Capsule())
+                .contentShape(Capsule())
         }
         .buttonStyle(.plain)
     }
@@ -983,10 +642,10 @@ struct PanelWaveformView: View {
     var isAnimating = true
 
     private let barCount = 5
-    private let barWidth: CGFloat = 2.5
+    private let barWidth: CGFloat = 2
     private let barSpacing: CGFloat = 2
     private let minBarHeight: CGFloat = 3
-    private let maxBarHeight: CGFloat = 12
+    private let maxBarHeight: CGFloat = 11
     private let containerHeight: CGFloat = 16
     private let animationSpeed: Double = 2.4
 
@@ -1043,17 +702,14 @@ struct PanelChannelBadge: View {
     let onDoubleTap: () -> Void
 
     var body: some View {
-        ZStack {
-            Circle()
-                .strokeBorder(Color.secondary.opacity(0.18), lineWidth: MonitorTheme.borderLineWidth)
-
-            Text(label)
-                .font(.system(size: Self.fontSize, weight: .semibold, design: .rounded))
-                .foregroundStyle(.secondary)
-        }
-        .frame(width: Self.diameter, height: Self.diameter)
-        .contentShape(Circle())
-        .onTapGesture(count: 2, perform: onDoubleTap)
+        Text(label)
+            .font(.system(size: Self.fontSize, weight: .medium))
+            .foregroundStyle(.secondary)
+            .frame(width: Self.diameter, height: Self.diameter)
+            .contentShape(Circle())
+            .onTapGesture(count: 2, perform: onDoubleTap)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { onDoubleTap() }
     }
 }
 
@@ -1065,7 +721,7 @@ struct PanelCapsuleProgressStyle: ProgressViewStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         let progress = configuration.fractionCompleted ?? 0
-        let track = colorScheme == .dark ? MonitorDarkPalette.progressTrackFill : Color.black.opacity(0.08)
+        let track = MonitorPalette.of(colorScheme).track
 
         return GeometryReader { geometry in
             ZStack(alignment: .leading) {
@@ -1074,7 +730,7 @@ struct PanelCapsuleProgressStyle: ProgressViewStyle {
 
                 MonitorTheme.capsuleShape
                     .fill(accent)
-                    .frame(width: max(geometry.size.width * progress, progress > 0 ? 6 : 0))
+                    .frame(width: max(geometry.size.width * progress, progress > 0 ? MonitorTheme.capsuleTrackHeight : 0))
             }
         }
     }
